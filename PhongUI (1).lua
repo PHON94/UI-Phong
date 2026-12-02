@@ -1,8 +1,8 @@
 --[[
-    PhongUI Aurora Glass v1.3
+    PhongUI Aurora Glass v1.4
     UI-only library for Roblox Studio experiences you own or are authorized to develop.
-    v1.3: Adds animated Liquid Glass styling, Aurora reflections, window transitions,
-          animated tab indicators, and safer input-connection cleanup.
+    v1.4: Adds responsive viewport fitting, adaptive sidebar sizing, and drag bounds.
+          Preserves v1.3 Liquid Glass styling and public component APIs.
 
     Install:
       1. Create a ModuleScript named "PhongUI" in ReplicatedStorage.
@@ -306,11 +306,35 @@ local function createContentPage(parent, theme)
     return page
 end
 
+local function getViewportSize()
+    local camera = workspace.CurrentCamera
+    if camera then
+        local size = camera.ViewportSize
+        if size.X > 0 and size.Y > 0 then
+            return size
+        end
+    end
+    return Vector2.new(1280, 720)
+end
+
+local function fitWindowSize(requestedWidth, requestedHeight)
+    local viewport = getViewportSize()
+    -- Keep a visible margin around the window on small game windows and mobile screens.
+    local maxWidth = math.max(200, viewport.X - 32)
+    local maxHeight = math.max(180, viewport.Y - 40)
+    return math.floor(math.min(requestedWidth, maxWidth)),
+        math.floor(math.min(requestedHeight, maxHeight))
+end
+
 function PhongUI:CreateWindow(options)
     options = options or {}
     local theme = Themes[options.Theme or "Aurora"] or Themes.Aurora
-    local width = math.clamp(tonumber(options.Width) or 690, 430, 1000)
-    local height = math.clamp(tonumber(options.Height) or 455, 320, 750)
+    -- A smaller default and sensible upper bounds keep the menu compact.
+    -- The viewport fitter below reduces it further when the game window is smaller.
+    local requestedWidth = math.clamp(tonumber(options.Width) or 600, 280, 600)
+    local requestedHeight = math.clamp(tonumber(options.Height) or 390, 260, 390)
+    local width, height = fitWindowSize(requestedWidth, requestedHeight)
+    local sidebarWidth = math.clamp(math.floor(width * 0.215), 72, 148)
     local title = tostring(options.Title or "PhongUI")
     local animateAurora = options.AuroraAnimation ~= false
     local liquidGlass = options.LiquidGlass ~= false
@@ -423,7 +447,7 @@ function PhongUI:CreateWindow(options)
     local sidebar = make("Frame", {
         Name = "Sidebar",
         Position = UDim2.fromOffset(12, 12),
-        Size = UDim2.new(0, 148, 1, -24),
+        Size = UDim2.new(0, sidebarWidth, 1, -24),
         BackgroundColor3 = theme.Surface,
         BackgroundTransparency = 0.2,
         BorderSizePixel = 0,
@@ -444,8 +468,8 @@ function PhongUI:CreateWindow(options)
 
     local pageHolder = make("Frame", {
         Name = "Pages",
-        Position = UDim2.fromOffset(172, 12),
-        Size = UDim2.new(1, -184, 1, -24),
+        Position = UDim2.fromOffset(sidebarWidth + 24, 12),
+        Size = UDim2.new(1, -(sidebarWidth + 36), 1, -24),
         BackgroundTransparency = 1,
     }, body)
 
@@ -464,28 +488,82 @@ function PhongUI:CreateWindow(options)
         return connection
     end
 
-    -- Dragging
+    local minimized = false
+
+    -- Re-fit the window when the game viewport changes (resolution/orientation changes).
+    local function updateResponsiveLayout()
+        if window.Destroyed or not root.Parent then return end
+
+        width, height = fitWindowSize(requestedWidth, requestedHeight)
+        sidebarWidth = math.clamp(math.floor(width * 0.215), 72, 148)
+
+        root.Size = UDim2.fromOffset(width, minimized and 57 or height)
+        sidebar.Size = UDim2.new(0, sidebarWidth, 1, -24)
+        pageHolder.Position = UDim2.fromOffset(sidebarWidth + 24, 12)
+        pageHolder.Size = UDim2.new(1, -(sidebarWidth + 36), 1, -24)
+
+        -- Re-center after a resolution change so the window cannot remain off-screen.
+        root.Position = UDim2.fromScale(0.5, 0.5)
+    end
+
+    local viewportConnection
+    local function bindViewport()
+        if viewportConnection then
+            viewportConnection:Disconnect()
+            viewportConnection = nil
+        end
+        local camera = workspace.CurrentCamera
+        if camera then
+            viewportConnection = camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+                task.defer(updateResponsiveLayout)
+            end)
+            trackConnection(viewportConnection)
+        end
+    end
+
+    bindViewport()
+    trackConnection(workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+        bindViewport()
+        task.defer(updateResponsiveLayout)
+    end))
+
+    -- Dragging is clamped to the current viewport so the window stays reachable.
     do
         local dragging = false
-        local dragStart, startPosition
+        local dragStart, dragCenter
+
         topbar.InputBegan:Connect(function(input)
             if input.UserInputType == Enum.UserInputType.MouseButton1
                 or input.UserInputType == Enum.UserInputType.Touch then
                 dragging = true
                 dragStart = input.Position
-                startPosition = root.Position
+                dragCenter = root.AbsolutePosition + (root.AbsoluteSize * 0.5)
             end
         end)
+
         trackConnection(UserInputService.InputChanged:Connect(function(input)
             if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
                 or input.UserInputType == Enum.UserInputType.Touch) then
-                local delta = input.Position - dragStart
+                local viewport = getViewportSize()
+                local halfSize = root.AbsoluteSize * 0.5
+                local targetCenter = dragCenter + (input.Position - dragStart)
+                local minX = math.min(halfSize.X + 8, viewport.X * 0.5)
+                local maxX = math.max(viewport.X - halfSize.X - 8, minX)
+                local minY = math.min(halfSize.Y + 8, viewport.Y * 0.5)
+                local maxY = math.max(viewport.Y - halfSize.Y - 8, minY)
+
+                targetCenter = Vector2.new(
+                    math.clamp(targetCenter.X, minX, maxX),
+                    math.clamp(targetCenter.Y, minY, maxY)
+                )
+
                 root.Position = UDim2.new(
-                    startPosition.X.Scale, startPosition.X.Offset + delta.X,
-                    startPosition.Y.Scale, startPosition.Y.Offset + delta.Y
+                    0.5, targetCenter.X - (viewport.X * 0.5),
+                    0.5, targetCenter.Y - (viewport.Y * 0.5)
                 )
             end
         end))
+
         trackConnection(UserInputService.InputEnded:Connect(function(input)
             if input.UserInputType == Enum.UserInputType.MouseButton1
                 or input.UserInputType == Enum.UserInputType.Touch then
@@ -493,8 +571,6 @@ function PhongUI:CreateWindow(options)
             end
         end))
     end
-
-    local minimized = false
     minimize.MouseButton1Click:Connect(function()
         minimized = not minimized
         if minimized then
@@ -1234,7 +1310,7 @@ function PhongUI:CreateWindow(options)
 end
 
 function PhongUI:GetVersion()
-    return "1.3-AuroraGlass"
+    return "1.4-AuroraGlass-Responsive"
 end
 
 function PhongUI:GetThemes()
