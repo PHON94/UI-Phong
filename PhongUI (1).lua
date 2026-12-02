@@ -1,8 +1,8 @@
 --[[
-    PhongUI Aurora Glass v1.6
+    PhongUI Aurora Glass v1.7
     UI-only library for Roblox Studio experiences you own or are authorized to develop.
-    v1.6: Adds drag movement for both the full window and minimized floating icon.
-          Preserves responsive sizing, Liquid Glass styling, and public component APIs.
+    v1.7: Adds vertical scrolling to the tab sidebar when tabs exceed available height.
+          Preserves v1.6 drag movement for the full window and minimized floating icon.
 
     Install:
       1. Create a ModuleScript named "PhongUI" in ReplicatedStorage.
@@ -473,13 +473,22 @@ function PhongUI:CreateWindow(options)
         BackgroundTransparency = 1,
     }, root)
 
-    local sidebar = make("Frame", {
+    -- Scrollable tab rail: keeps the sidebar compact when many tabs are added.
+    local sidebar = make("ScrollingFrame", {
         Name = "Sidebar",
         Position = UDim2.fromOffset(12, 12),
         Size = UDim2.new(0, sidebarWidth, 1, -24),
         BackgroundColor3 = theme.Surface,
         BackgroundTransparency = 0.2,
         BorderSizePixel = 0,
+        CanvasSize = UDim2.new(0, 0, 0, 0),
+        AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        ScrollingDirection = Enum.ScrollingDirection.Y,
+        ScrollBarThickness = 3,
+        ScrollBarImageColor3 = theme.Accent,
+        ScrollBarImageTransparency = 0.15,
+        ElasticBehavior = Enum.ElasticBehavior.WhenScrollable,
+        ClipsDescendants = true,
     }, body)
     corner(sidebar, 11)
     applyGlass(sidebar, theme, {
