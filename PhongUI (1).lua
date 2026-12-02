@@ -616,122 +616,161 @@ function PhongUI:CreateWindow(options)
         task.defer(updateResponsiveLayout)
     end))
 
-    -- Drag both the full window and the minimized icon. Keep either one inside
-    -- the viewport, and distinguish an icon drag from a normal restore click.
+    -- ─────────────────────────────────────────────────────────────
+    -- DRAG SYSTEM v2 — robust Vector2-only pipeline, no V3 leaks.
+    --
+    -- Root cause of the original bug:
+    --   input.Position  →  Vector3   (Roblox always gives V3 here)
+    --   dragStart       →  Vector2   (we stored it as V2)
+    --   V3 - V2         →  RUNTIME ERROR in Luau (no implicit cast)
+    --
+    -- Additional old issue: pointInside() relied on AbsolutePosition
+    -- which is (0,0) until the Frame has been laid out for at least
+    -- one render step. Using GuiObject:GetRelativeMousePosition() on
+    -- a transparent full-screen hit frame is more reliable, but we
+    -- stay with global UIS + explicit V2 conversion here because it
+    -- covers both mouse and touch without an extra Frame.
+    -- ─────────────────────────────────────────────────────────────
     do
-        local dragging = false
-        local dragTarget = nil
-        local dragStart = nil
-        local dragCenter = nil
-        local dragMoved = false
-        local suppressMiniClick = false
-        local DRAG_THRESHOLD = 5
+        local dragging        = false
+        local dragTarget      = nil   -- "window" | "icon"
+        local dragStartV2     = nil   -- Vector2: pointer at mousedown
+        local dragCenterV2    = nil   -- Vector2: object center at mousedown
+        local dragMoved       = false
+        local suppressClick   = false
+        local DRAG_THRESHOLD  = 5     -- px before we commit to a drag
 
+        -- Clamp a desired center point so the object stays inside the viewport
+        -- with an 8-px safety margin on every edge.
         local function clampCenter(center, guiSize)
             local viewport = getViewportSize()
-            local halfSize = guiSize * 0.5
-            local minX = math.min(halfSize.X + 8, viewport.X * 0.5)
-            local maxX = math.max(viewport.X - halfSize.X - 8, minX)
-            local minY = math.min(halfSize.Y + 8, viewport.Y * 0.5)
-            local maxY = math.max(viewport.Y - halfSize.Y - 8, minY)
-
+            local hx = guiSize.X * 0.5
+            local hy = guiSize.Y * 0.5
             return Vector2.new(
-                math.clamp(center.X, minX, maxX),
-                math.clamp(center.Y, minY, maxY)
+                math.clamp(center.X, hx + 8, viewport.X - hx - 8),
+                math.clamp(center.Y, hy + 8, viewport.Y - hy - 8)
             )
         end
 
-        local function beginDrag(input, target)
-            if input.UserInputType ~= Enum.UserInputType.MouseButton1
-                and input.UserInputType ~= Enum.UserInputType.Touch then
-                return
-            end
-
-            dragging = true
-            dragTarget = target
-            dragStart = Vector2.new(input.Position.X, input.Position.Y)
-            local object = target == "window" and root or miniIcon
-            dragCenter = object.AbsolutePosition + (object.AbsoluteSize * 0.5)
-            dragMoved = false
+        -- Safely convert any input.Position (Vector3) to a plain Vector2.
+        local function toV2(v3)
+            return Vector2.new(v3.X, v3.Y)
         end
 
-        local function pointInside(guiObject, position)
-            local guiPosition = guiObject.AbsolutePosition
-            local guiSize = guiObject.AbsoluteSize
-            return position.X >= guiPosition.X
-                and position.X <= guiPosition.X + guiSize.X
-                and position.Y >= guiPosition.Y
-                and position.Y <= guiPosition.Y + guiSize.Y
+        -- Hit-test using AbsolutePosition + AbsoluteSize.
+        -- Called only after at least one render step, so the values are valid.
+        local function pointInside(obj, pV2)
+            local ap = obj.AbsolutePosition
+            local as = obj.AbsoluteSize
+            return pV2.X >= ap.X and pV2.X <= ap.X + as.X
+               and pV2.Y >= ap.Y and pV2.Y <= ap.Y + as.Y
         end
 
-        -- Listen globally instead of relying on Topbar.InputBegan bubbling from
-        -- its child labels/buttons. Roblox GUI input does not bubble to parents.
-        trackConnection(UserInputService.InputBegan:Connect(function(input)
-            if input.UserInputType ~= Enum.UserInputType.MouseButton1
-                and input.UserInputType ~= Enum.UserInputType.Touch then
-                return
-            end
+        -- Kick off a drag for the given target object.
+        local function beginDrag(inputV2, target)
+            dragging       = true
+            dragTarget     = target
+            dragStartV2    = inputV2
+            dragMoved      = false
+            suppressClick  = false
+            local obj      = (target == "window") and root or miniIcon
+            -- Snapshot the object's center in absolute screen space.
+            dragCenterV2   = obj.AbsolutePosition + obj.AbsoluteSize * 0.5
+        end
 
-            local pointer = Vector2.new(input.Position.X, input.Position.Y)
-            if root.Visible and pointInside(topbar, pointer)
-                and not pointInside(minimize, pointer)
-                and not pointInside(close, pointer) then
-                beginDrag(input, "window")
-            elseif miniIcon.Visible and pointInside(miniIcon, pointer) then
-                beginDrag(input, "icon")
-            end
-        end))
-
-        trackConnection(UserInputService.InputChanged:Connect(function(input)
-            if not dragging or (input.UserInputType ~= Enum.UserInputType.MouseMovement
-                and input.UserInputType ~= Enum.UserInputType.Touch) then
-                return
-            end
-
-            local rawDelta = input.Position - dragStart
-            local delta = Vector2.new(rawDelta.X, rawDelta.Y)
-            if delta.Magnitude >= DRAG_THRESHOLD then
-                dragMoved = true
-                if dragTarget == "icon" then
-                    suppressMiniClick = true
-                end
-            end
-            if not dragMoved then return end
-
-            local object = dragTarget == "window" and root or miniIcon
-            local targetCenter = clampCenter(dragCenter + delta, object.AbsoluteSize)
+        -- Apply the current pointer offset to whichever object is being dragged.
+        local function applyDrag(currentV2)
+            local delta       = currentV2 - dragStartV2          -- pure V2 math ✓
+            local obj         = (dragTarget == "window") and root or miniIcon
+            local newCenter   = clampCenter(dragCenterV2 + delta, obj.AbsoluteSize)
 
             if dragTarget == "window" then
+                -- Express position relative to the AnchorPoint (0.5, 0.5) center.
                 local viewport = getViewportSize()
-                root.Position = UDim2.new(
-                    0.5, targetCenter.X - (viewport.X * 0.5),
-                    0.5, targetCenter.Y - (viewport.Y * 0.5)
+                root.Position  = UDim2.new(
+                    0.5, math.floor(newCenter.X - viewport.X * 0.5),
+                    0.5, math.floor(newCenter.Y - viewport.Y * 0.5)
                 )
             else
-                miniIcon.Position = UDim2.fromOffset(targetCenter.X, targetCenter.Y)
+                miniIcon.Position = UDim2.fromOffset(
+                    math.floor(newCenter.X),
+                    math.floor(newCenter.Y)
+                )
+            end
+        end
+
+        -- ── InputBegan: decide whether this click starts a drag ──────────
+        trackConnection(UserInputService.InputBegan:Connect(function(input, gameHandled)
+            -- Only primary mouse button or touch.
+            if input.UserInputType ~= Enum.UserInputType.MouseButton1
+            and input.UserInputType ~= Enum.UserInputType.Touch then
+                return
+            end
+
+            local pV2 = toV2(input.Position)
+
+            -- Window drag: anywhere on the topbar except the control buttons.
+            if root.Visible
+            and not minimized
+            and pointInside(topbar, pV2)
+            and not pointInside(minimize, pV2)
+            and not pointInside(close,    pV2) then
+                beginDrag(pV2, "window")
+
+            -- Minimized icon drag / restore.
+            elseif miniIcon.Visible and pointInside(miniIcon, pV2) then
+                beginDrag(pV2, "icon")
             end
         end))
 
-        trackConnection(UserInputService.InputEnded:Connect(function(input)
-            if input.UserInputType == Enum.UserInputType.MouseButton1
-                or input.UserInputType == Enum.UserInputType.Touch then
-                if dragging and dragTarget == "icon" and dragMoved then
-                    suppressMiniClick = true
-                    task.delay(0.25, function()
-                        suppressMiniClick = false
-                    end)
-                end
-                dragging = false
-                dragTarget = nil
-                dragStart = nil
-                dragCenter = nil
-                dragMoved = false
+        -- ── InputChanged: move the dragged object ────────────────────────
+        trackConnection(UserInputService.InputChanged:Connect(function(input)
+            if not dragging then return end
+            if input.UserInputType ~= Enum.UserInputType.MouseMovement
+            and input.UserInputType ~= Enum.UserInputType.Touch then
+                return
             end
+
+            local pV2  = toV2(input.Position)
+            local dist = (pV2 - dragStartV2).Magnitude
+
+            if dist >= DRAG_THRESHOLD then
+                dragMoved = true
+                if dragTarget == "icon" then
+                    suppressClick = true
+                end
+            end
+
+            if dragMoved then
+                applyDrag(pV2)
+            end
+        end))
+
+        -- ── InputEnded: release the drag ─────────────────────────────────
+        trackConnection(UserInputService.InputEnded:Connect(function(input)
+            if input.UserInputType ~= Enum.UserInputType.MouseButton1
+            and input.UserInputType ~= Enum.UserInputType.Touch then
+                return
+            end
+
+            if dragging and dragTarget == "icon" and dragMoved then
+                -- Short debounce so the Click event that fires right after
+                -- InputEnded doesn't accidentally restore the window.
+                suppressClick = true
+                task.delay(0.2, function() suppressClick = false end)
+            end
+
+            dragging      = false
+            dragTarget    = nil
+            dragStartV2   = nil
+            dragCenterV2  = nil
+            dragMoved     = false
+        end
         end))
 
         trackConnection(miniIcon.MouseButton1Click:Connect(function()
-            if suppressMiniClick then
-                suppressMiniClick = false
+            if suppressClick then
+                suppressClick = false
                 return
             end
             window:SetMinimized(false)
