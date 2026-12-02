@@ -1,14 +1,22 @@
 --[[
-    PhongUI Aurora v1.2
+    PhongUI Aurora Glass v1.3
     UI-only library for Roblox Studio experiences you own or are authorized to develop.
-    v1.2: Adds a scrollable single-select SelectionBox control.
+    v1.3: Adds animated Liquid Glass styling, Aurora reflections, window transitions,
+          animated tab indicators, and safer input-connection cleanup.
 
     Install:
       1. Create a ModuleScript named "PhongUI" in ReplicatedStorage.
       2. Paste this source into the ModuleScript.
       3. From a LocalScript, call:
            local PhongUI = require(game:GetService("ReplicatedStorage"):WaitForChild("PhongUI"))
-           local Window = PhongUI:CreateWindow({ Title = "PhongdzHub" })
+           local Window = PhongUI:CreateWindow({
+               Title = "PhongdzHub",
+               Theme = "Aurora",
+               LiquidGlass = true,
+               AuroraAnimation = true,
+               GlassIntensity = 0.72,
+               GlassTransparency = 0.14,
+           })
 
     This library handles UI and callbacks only. Put your feature logic in your own LocalScript.
 ]]
@@ -94,11 +102,75 @@ local function padding(parent, left, right, top, bottom)
     }, parent)
 end
 
-local function tween(object, duration, properties)
-    local info = TweenInfo.new(duration or 0.2, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+local function tween(object, duration, properties, style, direction)
+    local info = TweenInfo.new(
+        duration or 0.2,
+        style or Enum.EasingStyle.Quint,
+        direction or Enum.EasingDirection.Out
+    )
     local animation = TweenService:Create(object, info, properties)
     animation:Play()
     return animation
+end
+
+local function loopTween(object, duration, properties, style)
+    local info = TweenInfo.new(
+        duration or 6,
+        style or Enum.EasingStyle.Sine,
+        Enum.EasingDirection.InOut,
+        -1,
+        true
+    )
+    local animation = TweenService:Create(object, info, properties)
+    animation:Play()
+    return animation
+end
+
+-- Adds a subtle moving color wash and a breathing glass edge to a GuiObject.
+-- This is a Roblox UI approximation of Liquid Glass; it is not a true refraction shader.
+local function applyGlass(parent, theme, config)
+    config = config or {}
+
+    local baseColor = parent.BackgroundColor3
+    local tint = math.clamp(tonumber(config.Tint) or 0.08, 0, 0.3)
+    local animated = config.Animated ~= false
+
+    if config.BackgroundTransparency ~= nil then
+        parent.BackgroundTransparency = config.BackgroundTransparency
+    end
+
+    local gradient = make("UIGradient", {
+        Color = ColorSequence.new({
+            ColorSequenceKeypoint.new(0, baseColor:Lerp(theme.Accent, tint)),
+            ColorSequenceKeypoint.new(0.5, baseColor:Lerp(theme.Surface, tint * 0.2)),
+            ColorSequenceKeypoint.new(1, baseColor:Lerp(theme.Accent2, tint)),
+        }),
+        Rotation = tonumber(config.Rotation) or 22,
+        Offset = Vector2.new(-0.28, 0),
+    }, parent)
+
+    if animated then
+        loopTween(gradient, tonumber(config.Speed) or 9, {
+            Offset = Vector2.new(0.28, 0),
+            Rotation = (tonumber(config.Rotation) or 22) + 18,
+        })
+    end
+
+    local outline = stroke(
+        parent,
+        theme.Stroke,
+        tonumber(config.StrokeTransparency) or 0.42,
+        tonumber(config.Thickness) or 1
+    )
+
+    if animated and config.AnimateStroke ~= false then
+        loopTween(outline, tonumber(config.StrokeSpeed) or 3.8, {
+            Color = theme.Accent2,
+            Transparency = math.clamp((tonumber(config.StrokeTransparency) or 0.42) - 0.12, 0, 1),
+        })
+    end
+
+    return outline, gradient
 end
 
 local function textLabel(parent, text, size, color, font)
@@ -122,19 +194,53 @@ local function addGradient(parent, theme, animated)
             ColorSequenceKeypoint.new(1, theme.Accent),
         }),
         Rotation = 0,
+        Offset = Vector2.new(-0.25, 0),
     }, parent)
 
     if animated then
-        task.spawn(function()
-            local rotation = 0
-            while gradient.Parent do
-                rotation = (rotation + 1) % 360
-                tween(gradient, 0.08, { Rotation = rotation })
-                task.wait(0.08)
-            end
-        end)
+        loopTween(gradient, 7, {
+            Rotation = 32,
+            Offset = Vector2.new(0.25, 0),
+        })
     end
     return gradient
+end
+
+-- A narrow reflective band sweeps across the window continuously.
+local function addGlassSweep(parent, animated)
+    local sweep = make("Frame", {
+        Name = "LiquidGlassReflection",
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(-0.38, 0, 0.5, 0),
+        Size = UDim2.new(0.34, 0, 1.35, 0),
+        Rotation = 16,
+        BackgroundColor3 = Color3.new(1, 1, 1),
+        BackgroundTransparency = 0,
+        BorderSizePixel = 0,
+        ZIndex = 1,
+    }, parent)
+
+    make("UIGradient", {
+        Color = ColorSequence.new(Color3.new(1, 1, 1)),
+        Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 1),
+            NumberSequenceKeypoint.new(0.3, 0.97),
+            NumberSequenceKeypoint.new(0.5, 0.72),
+            NumberSequenceKeypoint.new(0.7, 0.97),
+            NumberSequenceKeypoint.new(1, 1),
+        }),
+        Rotation = 0,
+    }, sweep)
+
+    if animated then
+        loopTween(sweep, 8.5, {
+            Position = UDim2.new(1.38, 0, 0.5, 0),
+        })
+    else
+        sweep.Visible = false
+    end
+
+    return sweep
 end
 
 local function makeButton(parent, theme, label, height)
@@ -146,7 +252,13 @@ local function makeButton(parent, theme, label, height)
         Text = "",
     }, parent)
     corner(button, 9)
-    local outline = stroke(button, theme.Stroke, 0.55, 1)
+    local outline = applyGlass(button, theme, {
+        BackgroundTransparency = 0.18,
+        Tint = 0.07,
+        StrokeTransparency = 0.48,
+        Animated = false,
+    })
+    local buttonScale = make("UIScale", { Scale = 1 }, button)
 
     local caption = textLabel(button, label, 13, theme.Text, Enum.Font.GothamMedium)
     caption.Position = UDim2.fromOffset(12, 0)
@@ -154,11 +266,21 @@ local function makeButton(parent, theme, label, height)
 
     button.MouseEnter:Connect(function()
         tween(button, 0.16, { BackgroundColor3 = theme.Surface2:Lerp(theme.Accent, 0.12) })
+        tween(buttonScale, 0.16, { Scale = 1.015 })
         outline.Transparency = 0.2
+        outline.Color = theme.Accent
     end)
     button.MouseLeave:Connect(function()
         tween(button, 0.16, { BackgroundColor3 = theme.Surface2 })
-        outline.Transparency = 0.55
+        tween(buttonScale, 0.16, { Scale = 1 })
+        outline.Transparency = 0.48
+        outline.Color = theme.Stroke
+    end)
+    button.MouseButton1Down:Connect(function()
+        tween(buttonScale, 0.08, { Scale = 0.975 })
+    end)
+    button.MouseButton1Up:Connect(function()
+        tween(buttonScale, 0.12, { Scale = 1.015 })
     end)
     return button, caption
 end
@@ -174,6 +296,7 @@ local function createContentPage(parent, theme)
         ScrollBarThickness = 3,
         ScrollBarImageColor3 = theme.Accent,
         Visible = false,
+        Position = UDim2.fromOffset(10, 0),
     }, parent)
     padding(page, 2, 8, 3, 8)
     make("UIListLayout", {
@@ -190,6 +313,10 @@ function PhongUI:CreateWindow(options)
     local height = math.clamp(tonumber(options.Height) or 455, 320, 750)
     local title = tostring(options.Title or "PhongUI")
     local animateAurora = options.AuroraAnimation ~= false
+    local liquidGlass = options.LiquidGlass ~= false
+    local glassAnimationEnabled = animateAurora and liquidGlass
+    local glassIntensity = math.clamp(tonumber(options.GlassIntensity) or 0.72, 0, 1)
+    local glassTransparency = math.clamp(tonumber(options.GlassTransparency) or 0.14, 0, 0.45)
 
     local playerGui = LocalPlayer:WaitForChild("PlayerGui")
     local old = playerGui:FindFirstChild("PhongUI_" .. title:gsub("%W", ""))
@@ -208,11 +335,24 @@ function PhongUI:CreateWindow(options)
         Position = UDim2.fromScale(0.5, 0.5),
         Size = UDim2.fromOffset(width, height),
         BackgroundColor3 = theme.Background,
+        BackgroundTransparency = 1,
         BorderSizePixel = 0,
         ClipsDescendants = true,
     }, screen)
     corner(root, 15)
-    local rootStroke = stroke(root, theme.Stroke, 0.18, 1.2)
+    local rootScale = make("UIScale", { Scale = 0.93 }, root)
+    addGlassSweep(root, glassAnimationEnabled)
+    local rootStroke = applyGlass(root, theme, {
+        BackgroundTransparency = glassTransparency,
+        Tint = 0.04 + (0.08 * glassIntensity),
+        StrokeTransparency = 0.18,
+        Thickness = 1.2,
+        Animated = glassAnimationEnabled,
+        AnimateStroke = false,
+        Speed = 11,
+    })
+    root.BackgroundTransparency = 1
+    rootStroke.Transparency = 1
 
     local topAccent = make("Frame", {
         Name = "AuroraAccent",
@@ -227,8 +367,17 @@ function PhongUI:CreateWindow(options)
         Position = UDim2.fromOffset(0, 3),
         Size = UDim2.new(1, 0, 0, 54),
         BackgroundColor3 = theme.Surface,
+        BackgroundTransparency = 0.2,
         BorderSizePixel = 0,
     }, root)
+    applyGlass(topbar, theme, {
+        BackgroundTransparency = 0.2,
+        Tint = 0.08 * glassIntensity,
+        StrokeTransparency = 0.7,
+        Animated = glassAnimationEnabled,
+        AnimateStroke = false,
+        Speed = 10,
+    })
 
     local titleLabel = textLabel(topbar, title, 17, theme.Text, Enum.Font.GothamBold)
     titleLabel.Position = UDim2.fromOffset(18, 0)
@@ -276,9 +425,17 @@ function PhongUI:CreateWindow(options)
         Position = UDim2.fromOffset(12, 12),
         Size = UDim2.new(0, 148, 1, -24),
         BackgroundColor3 = theme.Surface,
+        BackgroundTransparency = 0.2,
         BorderSizePixel = 0,
     }, body)
     corner(sidebar, 11)
+    applyGlass(sidebar, theme, {
+        BackgroundTransparency = 0.2,
+        Tint = 0.07 * glassIntensity,
+        StrokeTransparency = 0.62,
+        Animated = glassAnimationEnabled,
+        Speed = 10,
+    })
     padding(sidebar, 8, 8, 9, 9)
     local tabList = make("UIListLayout", {
         Padding = UDim.new(0, 6),
@@ -299,7 +456,13 @@ function PhongUI:CreateWindow(options)
         Tabs = {},
         ActiveTab = nil,
         Destroyed = false,
+        Connections = {},
     }
+
+    local function trackConnection(connection)
+        table.insert(window.Connections, connection)
+        return connection
+    end
 
     -- Dragging
     do
@@ -313,7 +476,7 @@ function PhongUI:CreateWindow(options)
                 startPosition = root.Position
             end
         end)
-        UserInputService.InputChanged:Connect(function(input)
+        trackConnection(UserInputService.InputChanged:Connect(function(input)
             if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
                 or input.UserInputType == Enum.UserInputType.Touch) then
                 local delta = input.Position - dragStart
@@ -322,22 +485,29 @@ function PhongUI:CreateWindow(options)
                     startPosition.Y.Scale, startPosition.Y.Offset + delta.Y
                 )
             end
-        end)
-        UserInputService.InputEnded:Connect(function(input)
+        end))
+        trackConnection(UserInputService.InputEnded:Connect(function(input)
             if input.UserInputType == Enum.UserInputType.MouseButton1
                 or input.UserInputType == Enum.UserInputType.Touch then
                 dragging = false
             end
-        end)
+        end))
     end
 
     local minimized = false
     minimize.MouseButton1Click:Connect(function()
         minimized = not minimized
-        body.Visible = not minimized
-        tween(root, 0.22, {
-            Size = minimized and UDim2.fromOffset(width, 57) or UDim2.fromOffset(width, height),
-        })
+        if minimized then
+            tween(root, 0.24, { Size = UDim2.fromOffset(width, 57) })
+            task.delay(0.18, function()
+                if root.Parent and minimized then
+                    body.Visible = false
+                end
+            end)
+        else
+            body.Visible = true
+            tween(root, 0.3, { Size = UDim2.fromOffset(width, height) }, Enum.EasingStyle.Back)
+        end
         minimize.Text = minimized and "+" or "–"
     end)
 
@@ -348,7 +518,22 @@ function PhongUI:CreateWindow(options)
     function window:Destroy()
         if self.Destroyed then return end
         self.Destroyed = true
-        screen:Destroy()
+
+        for _, connection in ipairs(self.Connections) do
+            if connection and connection.Connected then
+                connection:Disconnect()
+            end
+        end
+        table.clear(self.Connections)
+
+        tween(rootScale, 0.2, { Scale = 0.94 }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+        tween(root, 0.2, { BackgroundTransparency = 1 }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+        tween(rootStroke, 0.18, { Transparency = 1 }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+        task.delay(0.22, function()
+            if screen.Parent then
+                screen:Destroy()
+            end
+        end)
     end
 
     function window:SetTitle(newTitle)
@@ -362,10 +547,19 @@ function PhongUI:CreateWindow(options)
             Position = UDim2.new(1, 320, 0, 18),
             Size = UDim2.fromOffset(285, 76),
             BackgroundColor3 = theme.Surface,
+            BackgroundTransparency = 0.16,
             BorderSizePixel = 0,
         }, screen)
         corner(card, 11)
-        stroke(card, theme.Stroke, 0.25, 1)
+        applyGlass(card, theme, {
+            BackgroundTransparency = 0.16,
+            Tint = 0.1 * glassIntensity,
+            StrokeTransparency = 0.3,
+            Animated = glassAnimationEnabled,
+            Speed = 8,
+        })
+        local cardScale = make("UIScale", { Scale = 0.96 }, card)
+        tween(cardScale, 0.32, { Scale = 1 }, Enum.EasingStyle.Back)
         local accent = make("Frame", {
             Size = UDim2.new(0, 3, 1, -18),
             Position = UDim2.fromOffset(9, 9),
@@ -403,23 +597,44 @@ function PhongUI:CreateWindow(options)
         tabText.Position = UDim2.fromOffset(10, 0)
         tabText.Size = UDim2.new(1, -18, 1, 0)
 
+        local indicator = make("Frame", {
+            Name = "ActiveIndicator",
+            Position = UDim2.fromOffset(0, 9),
+            Size = UDim2.fromOffset(3, 0),
+            BackgroundColor3 = theme.Accent,
+            BorderSizePixel = 0,
+            Visible = false,
+            ZIndex = tabButton.ZIndex + 1,
+        }, tabButton)
+        corner(indicator, 3)
+        addGradient(indicator, theme, glassAnimationEnabled)
+
         local page = createContentPage(pageHolder, theme)
         local tab = {
             Name = tabName,
             Button = tabButton,
             Page = page,
+            Indicator = indicator,
             Sections = {},
         }
 
         local function selectTab()
             for _, existing in ipairs(window.Tabs) do
                 existing.Page.Visible = false
-                tween(existing.Button, 0.15, { BackgroundColor3 = theme.Surface })
+                existing.Page.Position = UDim2.fromOffset(10, 0)
+                existing.Indicator.Visible = false
+                existing.Indicator.Size = UDim2.fromOffset(3, 0)
+                tween(existing.Button, 0.18, { BackgroundColor3 = theme.Surface })
                 existing.TextLabel.TextColor3 = theme.Muted
             end
+
             page.Visible = true
+            page.Position = UDim2.fromOffset(12, 0)
+            tween(page, 0.24, { Position = UDim2.fromOffset(0, 0) })
             window.ActiveTab = tab
-            tween(tabButton, 0.15, { BackgroundColor3 = theme.Surface2 })
+            tween(tabButton, 0.18, { BackgroundColor3 = theme.Surface2 })
+            tween(indicator, 0.22, { Size = UDim2.fromOffset(3, 18) }, Enum.EasingStyle.Back)
+            indicator.Visible = true
             tabText.TextColor3 = theme.Accent
         end
 
@@ -436,7 +651,19 @@ function PhongUI:CreateWindow(options)
                 AutomaticSize = Enum.AutomaticSize.Y,
             }, page)
             corner(section, 11)
-            stroke(section, theme.Stroke, 0.65, 1)
+            applyGlass(section, theme, {
+                BackgroundTransparency = 0.22,
+                Tint = 0.075 * glassIntensity,
+                StrokeTransparency = 0.5,
+                Animated = glassAnimationEnabled,
+                Speed = 10,
+            })
+            local sectionScale = make("UIScale", { Scale = 0.985 }, section)
+            task.defer(function()
+                if section.Parent then
+                    tween(sectionScale, 0.28, { Scale = 1 }, Enum.EasingStyle.Back)
+                end
+            end)
             padding(section, 12, 12, 10, 12)
 
             local layout = make("UIListLayout", {
@@ -472,6 +699,14 @@ function PhongUI:CreateWindow(options)
                     LayoutOrder = 1 + #section:GetChildren(),
                 }, section)
                 corner(row, 9)
+                applyGlass(row, theme, {
+                    BackgroundTransparency = 0.18,
+                    Tint = 0.055 * glassIntensity,
+                    StrokeTransparency = 0.72,
+                    Animated = glassAnimationEnabled,
+                    AnimateStroke = false,
+                    Speed = 12,
+                })
                 local label = textLabel(row, tostring(control.Name or "Toggle"), 12, theme.Text, Enum.Font.GothamMedium)
                 label.Position = UDim2.fromOffset(11, 0)
                 label.Size = UDim2.new(1, -65, 1, 0)
@@ -533,6 +768,14 @@ function PhongUI:CreateWindow(options)
                     LayoutOrder = 1 + #section:GetChildren(),
                 }, section)
                 corner(row, 9)
+                applyGlass(row, theme, {
+                    BackgroundTransparency = 0.18,
+                    Tint = 0.055 * glassIntensity,
+                    StrokeTransparency = 0.72,
+                    Animated = glassAnimationEnabled,
+                    AnimateStroke = false,
+                    Speed = 12,
+                })
                 local label = textLabel(row, tostring(control.Name or "Slider"), 12, theme.Text, Enum.Font.GothamMedium)
                 label.Position = UDim2.fromOffset(11, 5)
                 label.Size = UDim2.new(1, -70, 0, 20)
@@ -577,16 +820,16 @@ function PhongUI:CreateWindow(options)
                         setFromX(input.Position.X)
                     end
                 end)
-                UserInputService.InputChanged:Connect(function(input)
+                trackConnection(UserInputService.InputChanged:Connect(function(input)
                     if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
                         setFromX(input.Position.X)
                     end
-                end)
-                UserInputService.InputEnded:Connect(function(input)
+                end))
+                trackConnection(UserInputService.InputEnded:Connect(function(input)
                     if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
                         dragging = false
                     end
-                end)
+                end))
 
                 local sliderApi = {}
                 function sliderApi:Set(nextValue)
@@ -619,6 +862,14 @@ function PhongUI:CreateWindow(options)
                     Text = "",
                 }, holder)
                 corner(button, 9)
+                applyGlass(button, theme, {
+                    BackgroundTransparency = 0.16,
+                    Tint = 0.06 * glassIntensity,
+                    StrokeTransparency = 0.65,
+                    Animated = glassAnimationEnabled,
+                    AnimateStroke = false,
+                    Speed = 11,
+                })
                 local label = textLabel(button, tostring(control.Name or "Dropdown"), 12, theme.Text, Enum.Font.GothamMedium)
                 label.Position = UDim2.fromOffset(11, 0)
                 label.Size = UDim2.new(0.5, -10, 1, 0)
@@ -640,6 +891,14 @@ function PhongUI:CreateWindow(options)
                     Visible = false,
                 }, holder)
                 corner(choices, 8)
+                applyGlass(choices, theme, {
+                    BackgroundTransparency = 0.12,
+                    Tint = 0.08 * glassIntensity,
+                    StrokeTransparency = 0.58,
+                    Animated = glassAnimationEnabled,
+                    AnimateStroke = false,
+                    Speed = 10,
+                })
                 local choiceLayout = make("UIListLayout", {
                     Padding = UDim.new(0, 3),
                     SortOrder = Enum.SortOrder.LayoutOrder,
@@ -725,7 +984,14 @@ function PhongUI:CreateWindow(options)
                     BorderSizePixel = 0,
                 }, holder)
                 corner(panel, 9)
-                stroke(panel, theme.Stroke, 0.52, 1)
+                applyGlass(panel, theme, {
+                    BackgroundTransparency = 0.14,
+                    Tint = 0.07 * glassIntensity,
+                    StrokeTransparency = 0.56,
+                    Animated = glassAnimationEnabled,
+                    AnimateStroke = false,
+                    Speed = 10,
+                })
 
                 local scrolling = make("ScrollingFrame", {
                     Name = "Options",
@@ -862,6 +1128,14 @@ function PhongUI:CreateWindow(options)
                     LayoutOrder = 1 + #section:GetChildren(),
                 }, section)
                 corner(row, 9)
+                applyGlass(row, theme, {
+                    BackgroundTransparency = 0.18,
+                    Tint = 0.055 * glassIntensity,
+                    StrokeTransparency = 0.72,
+                    Animated = glassAnimationEnabled,
+                    AnimateStroke = false,
+                    Speed = 12,
+                })
                 local box = make("TextBox", {
                     BackgroundTransparency = 1,
                     Position = UDim2.fromOffset(11, 0),
@@ -906,6 +1180,14 @@ function PhongUI:CreateWindow(options)
                     LayoutOrder = 1 + #section:GetChildren(),
                 }, section)
                 corner(frame, 8)
+                applyGlass(frame, theme, {
+                    BackgroundTransparency = 0.16,
+                    Tint = 0.06 * glassIntensity,
+                    StrokeTransparency = 0.72,
+                    Animated = glassAnimationEnabled,
+                    AnimateStroke = false,
+                    Speed = 12,
+                })
                 padding(frame, 10, 10, 8, 8)
                 local layout = make("UIListLayout", { Padding = UDim.new(0, 3) }, frame)
                 local headingText = tostring(control.Title or "Information")
@@ -940,7 +1222,19 @@ function PhongUI:CreateWindow(options)
         return tab
     end
 
+    -- Open with a soft scale + fade transition after all components are ready.
+    root.BackgroundTransparency = 1
+    rootScale.Scale = 0.93
+    rootStroke.Transparency = 1
+    tween(rootScale, 0.48, { Scale = 1 }, Enum.EasingStyle.Back)
+    tween(root, 0.38, { BackgroundTransparency = glassTransparency }, Enum.EasingStyle.Sine)
+    tween(rootStroke, 0.42, { Transparency = 0.2 }, Enum.EasingStyle.Sine)
+
     return window
+end
+
+function PhongUI:GetVersion()
+    return "1.3-AuroraGlass"
 end
 
 function PhongUI:GetThemes()
