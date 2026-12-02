@@ -1,0 +1,186 @@
+-- // PhongdzHub - Loadstring Version
+-- // Load thư viện từ GitHub
+local Library = loadstring(game:HttpGet(
+    "https://raw.githubusercontent.com/PHON94/UI-Phong/refs/heads/main/PhongUI%20(1).lua"
+))()
+
+-- // Tạo Window
+local Window = Library:CreateWindow({
+    Title    = "PhongdzHub",
+    Theme    = "Aurora",
+    Width    = 540,
+    Height   = 390,
+    LiquidGlass      = true,
+    AuroraAnimation  = true,
+    GlassIntensity   = 0.8,
+    GlassTransparency = 0.12,
+})
+
+-- ─────────────────────────────────────────
+-- TAB: Farming
+-- ─────────────────────────────────────────
+local TabFarming = Window:CreateTab("Farming")
+local SecFarm    = TabFarming:CreateSection("Farm Settings")
+
+local SelectedFarm = SecFarm:CreateSelectionBox({
+    Name        = "Select Farm",
+    Options     = { "Farm Level", "Farm Bones" },
+    Placeholder = "Choose farming mode",
+    Height      = 90,
+})
+
+-- Khai báo trước để callback dùng được (tránh circular ref)
+local StartFarm
+StartFarm = SecFarm:CreateToggle({
+    Name     = "Start Farm",
+    Default  = false,
+    Callback = function(enabled)
+        if enabled and not SelectedFarm:Get() then
+            Window:Notify({
+                Title   = "PhongdzHub",
+                Content = "Please select a farming mode first!",
+                Duration = 3,
+            })
+            task.defer(function() StartFarm:Set(false) end)
+            return
+        end
+        -- logic farm của mày vào đây
+        if enabled then
+            local mode = SelectedFarm:Get()
+            print("[Farm] Starting:", mode)
+            -- StartFarmLoop(mode)
+        else
+            print("[Farm] Stopped")
+            -- StopFarmLoop()
+        end
+    end,
+})
+
+SecFarm:CreateDivider()
+
+local FarmSpeed = SecFarm:CreateSlider({
+    Name    = "Farm Speed",
+    Min     = 1,
+    Max     = 10,
+    Default = 5,
+    Callback = function(value)
+        print("[Farm] Speed set to:", value)
+        -- farmSpeed = value
+    end,
+})
+
+-- ─────────────────────────────────────────
+-- TAB: Player
+-- ─────────────────────────────────────────
+local TabPlayer  = Window:CreateTab("Player")
+local SecPlayer  = TabPlayer:CreateSection("Player Settings")
+
+SecPlayer:CreateToggle({
+    Name     = "Infinite Jump",
+    Default  = false,
+    Callback = function(enabled)
+        -- example hook
+        local UIS = game:GetService("UserInputService")
+        if enabled then
+            _G.InfJumpConn = UIS.JumpRequest:Connect(function()
+                local char = game.Players.LocalPlayer.Character
+                if char then
+                    local hum = char:FindFirstChildOfClass("Humanoid")
+                    if hum then hum:ChangeState(Enum.HumanoidStateType.Jumping) end
+                end
+            end)
+        else
+            if _G.InfJumpConn then
+                _G.InfJumpConn:Disconnect()
+                _G.InfJumpConn = nil
+            end
+        end
+    end,
+})
+
+SecPlayer:CreateSlider({
+    Name     = "Walk Speed",
+    Min      = 16,
+    Max      = 300,
+    Default  = 16,
+    Callback = function(value)
+        local char = game.Players.LocalPlayer.Character
+        if char then
+            local hum = char:FindFirstChildOfClass("Humanoid")
+            if hum then hum.WalkSpeed = value end
+        end
+    end,
+})
+
+SecPlayer:CreateSlider({
+    Name     = "Jump Power",
+    Min      = 50,
+    Max      = 500,
+    Default  = 50,
+    Callback = function(value)
+        local char = game.Players.LocalPlayer.Character
+        if char then
+            local hum = char:FindFirstChildOfClass("Humanoid")
+            if hum then hum.JumpPower = value end
+        end
+    end,
+})
+
+SecPlayer:CreateDivider()
+
+SecPlayer:CreateButton({
+    Name     = "Reset Character",
+    Callback = function()
+        local char = game.Players.LocalPlayer.Character
+        if char then
+            local hum = char:FindFirstChildOfClass("Humanoid")
+            if hum then hum.Health = 0 end
+        end
+        Window:Notify({ Title = "PhongdzHub", Content = "Character reset.", Duration = 2 })
+    end,
+})
+
+-- ─────────────────────────────────────────
+-- TAB: Settings
+-- ─────────────────────────────────────────
+local TabSettings = Window:CreateTab("Settings")
+local SecUI       = TabSettings:CreateSection("UI Settings")
+
+SecUI:CreateDropdown({
+    Name    = "Theme",
+    Options = { "Aurora", "Midnight", "Emerald", "Neon" },
+    Default = "Aurora",
+    Callback = function(theme)
+        Window:Notify({
+            Title   = "PhongdzHub",
+            Content = "Theme changed to " .. theme .. " — restart menu to apply.",
+            Duration = 3,
+        })
+    end,
+})
+
+SecUI:CreateToggle({
+    Name     = "Show Notifications",
+    Default  = true,
+    Callback = function(enabled)
+        _G.PhongNotify = enabled
+    end,
+})
+
+SecUI:CreateDivider()
+
+SecUI:CreateButton({
+    Name     = "Close Menu",
+    Callback = function()
+        Window:Destroy()
+    end,
+})
+
+-- ─────────────────────────────────────────
+-- Notify khi load xong
+-- ─────────────────────────────────────────
+Window:Notify({
+    Title   = "PhongdzHub",
+    Content = "Loaded successfully. Have fun boss man.",
+    Duration = 4,
+})
