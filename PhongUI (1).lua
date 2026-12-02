@@ -1,8 +1,8 @@
 --[[
-    PhongUI Aurora Glass v1.4
+    PhongUI Aurora Glass v1.5
     UI-only library for Roblox Studio experiences you own or are authorized to develop.
-    v1.4: Adds responsive viewport fitting, adaptive sidebar sizing, and drag bounds.
-          Preserves v1.3 Liquid Glass styling and public component APIs.
+    v1.5: Adds a floating restore icon and collapsible SelectionBox with animated reveal.
+          Preserves responsive sizing, Liquid Glass styling, and public component APIs.
 
     Install:
       1. Create a ModuleScript named "PhongUI" in ReplicatedStorage.
@@ -437,6 +437,34 @@ function PhongUI:CreateWindow(options)
     }, topbar)
     corner(close, 7)
 
+    -- Floating restore icon shown while the main window is minimized.
+    local miniIcon = make("TextButton", {
+        Name = "PhongUI_RestoreIcon",
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromScale(0.5, 0.5),
+        Size = UDim2.fromOffset(48, 48),
+        BackgroundColor3 = theme.Surface2,
+        BackgroundTransparency = 0.12,
+        BorderSizePixel = 0,
+        AutoButtonColor = false,
+        Text = "P",
+        TextColor3 = theme.Text,
+        TextSize = 18,
+        Font = Enum.Font.GothamBlack,
+        Visible = false,
+        ZIndex = 100,
+    }, screen)
+    corner(miniIcon, 17)
+    local miniIconScale = make("UIScale", { Scale = 0.65 }, miniIcon)
+    applyGlass(miniIcon, theme, {
+        BackgroundTransparency = 0.12,
+        Tint = 0.14 * glassIntensity,
+        StrokeTransparency = 0.18,
+        Thickness = 1.35,
+        Animated = glassAnimationEnabled,
+        Speed = 6.5,
+    })
+
     local body = make("Frame", {
         Name = "Body",
         Position = UDim2.fromOffset(0, 57),
@@ -504,6 +532,9 @@ function PhongUI:CreateWindow(options)
 
         -- Re-center after a resolution change so the window cannot remain off-screen.
         root.Position = UDim2.fromScale(0.5, 0.5)
+        if minimized and miniIcon.Parent then
+            miniIcon.Position = UDim2.fromScale(0.5, 0.5)
+        end
     end
 
     local viewportConnection
@@ -571,21 +602,57 @@ function PhongUI:CreateWindow(options)
             end
         end))
     end
-    minimize.MouseButton1Click:Connect(function()
-        minimized = not minimized
+    local function setMinimized(shouldMinimize)
+        shouldMinimize = shouldMinimize == true
+        if window.Destroyed or minimized == shouldMinimize then return end
+
+        minimized = shouldMinimize
         if minimized then
-            tween(root, 0.24, { Size = UDim2.fromOffset(width, 57) })
-            task.delay(0.18, function()
+            -- Place the restore icon where the menu currently is before shrinking away.
+            local center = root.AbsolutePosition + (root.AbsoluteSize * 0.5)
+            miniIcon.Position = UDim2.fromOffset(center.X, center.Y)
+            miniIcon.Visible = true
+            miniIconScale.Scale = 0.55
+
+            tween(rootScale, 0.22, { Scale = 0.12 }, Enum.EasingStyle.Back, Enum.EasingDirection.In)
+            tween(root, 0.2, { BackgroundTransparency = 1 }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+            tween(rootStroke, 0.18, { Transparency = 1 }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+            tween(miniIconScale, 0.28, { Scale = 1 }, Enum.EasingStyle.Back)
+
+            task.delay(0.21, function()
                 if root.Parent and minimized then
-                    body.Visible = false
+                    root.Visible = false
                 end
             end)
         else
+            miniIcon.Visible = false
+            root.Visible = true
             body.Visible = true
-            tween(root, 0.3, { Size = UDim2.fromOffset(width, height) }, Enum.EasingStyle.Back)
+            rootScale.Scale = 0.78
+            root.BackgroundTransparency = 1
+            rootStroke.Transparency = 1
+
+            tween(rootScale, 0.38, { Scale = 1 }, Enum.EasingStyle.Back)
+            tween(root, 0.32, { BackgroundTransparency = glassTransparency }, Enum.EasingStyle.Sine)
+            tween(rootStroke, 0.32, { Transparency = 0.2 }, Enum.EasingStyle.Sine)
         end
-        minimize.Text = minimized and "+" or "–"
+    end
+
+    minimize.MouseButton1Click:Connect(function()
+        setMinimized(true)
     end)
+
+    miniIcon.MouseButton1Click:Connect(function()
+        setMinimized(false)
+    end)
+
+    function window:SetMinimized(state)
+        setMinimized(state)
+    end
+
+    function window:IsMinimized()
+        return minimized
+    end
 
     close.MouseButton1Click:Connect(function()
         window:Destroy()
@@ -1026,6 +1093,8 @@ function PhongUI:CreateWindow(options)
                 control = control or {}
                 local optionsList = type(control.Options) == "table" and control.Options or {}
                 local boxHeight = math.clamp(tonumber(control.Height) or 132, 78, 260)
+                local compactHeight = 40
+                local expanded = false
                 local selected = nil
 
                 -- Accept the default only when it exists in the provided options.
@@ -1039,28 +1108,66 @@ function PhongUI:CreateWindow(options)
                 local holder = make("Frame", {
                     Name = "SelectionBox",
                     BackgroundTransparency = 1,
-                    Size = UDim2.new(1, 0, 0, boxHeight + 29),
+                    Size = UDim2.new(1, 0, 0, compactHeight),
+                    ClipsDescendants = false,
                     LayoutOrder = 1 + #section:GetChildren(),
                 }, section)
 
-                local heading = textLabel(holder, tostring(control.Name or "Select an item"), 12, theme.Text, Enum.Font.GothamMedium)
-                heading.Position = UDim2.fromOffset(1, 0)
-                heading.Size = UDim2.new(0.48, -2, 0, 22)
+                -- Compact glass header: the option list stays hidden until the arrow is pressed.
+                local header = make("Frame", {
+                    Name = "SelectionHeader",
+                    BackgroundColor3 = theme.Surface2,
+                    BackgroundTransparency = 0.14,
+                    BorderSizePixel = 0,
+                    Size = UDim2.new(1, 0, 0, compactHeight),
+                }, holder)
+                corner(header, 9)
+                applyGlass(header, theme, {
+                    BackgroundTransparency = 0.14,
+                    Tint = 0.08 * glassIntensity,
+                    StrokeTransparency = 0.58,
+                    Animated = glassAnimationEnabled,
+                    AnimateStroke = false,
+                    Speed = 9,
+                })
 
-                local selectedLabel = textLabel(holder, "", 11, theme.Accent, Enum.Font.GothamMedium)
+                local heading = textLabel(header, tostring(control.Name or "Select an item"), 12, theme.Text, Enum.Font.GothamMedium)
+                heading.Position = UDim2.fromOffset(11, 0)
+                heading.Size = UDim2.new(0.42, -12, 1, 0)
+
+                local selectedLabel = textLabel(header, "", 11, theme.Accent, Enum.Font.GothamMedium)
                 selectedLabel.TextXAlignment = Enum.TextXAlignment.Right
-                selectedLabel.Position = UDim2.new(0.48, 0, 0, 0)
-                selectedLabel.Size = UDim2.new(0.52, -1, 0, 22)
+                selectedLabel.Position = UDim2.new(0.42, 0, 0, 0)
+                selectedLabel.Size = UDim2.new(0.58, -43, 1, 0)
+
+                local arrowButton = make("TextButton", {
+                    Name = "ExpandArrow",
+                    AutoButtonColor = false,
+                    BackgroundColor3 = theme.Surface,
+                    BackgroundTransparency = 0.35,
+                    BorderSizePixel = 0,
+                    AnchorPoint = Vector2.new(1, 0.5),
+                    Position = UDim2.new(1, -6, 0.5, 0),
+                    Size = UDim2.fromOffset(28, 28),
+                    Text = "⌄",
+                    TextColor3 = theme.Text,
+                    TextSize = 18,
+                    Font = Enum.Font.GothamMedium,
+                }, header)
+                corner(arrowButton, 8)
 
                 local panel = make("Frame", {
                     Name = "OptionsPanel",
-                    Position = UDim2.fromOffset(0, 27),
-                    Size = UDim2.new(1, 0, 0, boxHeight),
+                    Position = UDim2.fromOffset(0, compactHeight + 5),
+                    Size = UDim2.new(1, 0, 0, 0),
                     BackgroundColor3 = theme.Surface2,
+                    BackgroundTransparency = 1,
                     BorderSizePixel = 0,
+                    ClipsDescendants = true,
+                    Visible = false,
                 }, holder)
                 corner(panel, 9)
-                applyGlass(panel, theme, {
+                local panelStroke = applyGlass(panel, theme, {
                     BackgroundTransparency = 0.14,
                     Tint = 0.07 * glassIntensity,
                     StrokeTransparency = 0.56,
@@ -1068,6 +1175,8 @@ function PhongUI:CreateWindow(options)
                     AnimateStroke = false,
                     Speed = 10,
                 })
+                panel.BackgroundTransparency = 1
+                panelStroke.Transparency = 1
 
                 local scrolling = make("ScrollingFrame", {
                     Name = "Options",
@@ -1087,6 +1196,42 @@ function PhongUI:CreateWindow(options)
                 }, scrolling)
 
                 local optionRows = {}
+
+                local function setExpanded(state)
+                    state = state == true
+                    if expanded == state then return end
+                    expanded = state
+
+                    if expanded then
+                        panel.Visible = true
+                        panel.BackgroundTransparency = 1
+                        panelStroke.Transparency = 1
+                        tween(holder, 0.24, {
+                            Size = UDim2.new(1, 0, 0, compactHeight + 5 + boxHeight),
+                        }, Enum.EasingStyle.Quint)
+                        tween(panel, 0.24, {
+                            Size = UDim2.new(1, 0, 0, boxHeight),
+                            BackgroundTransparency = 0.14,
+                        }, Enum.EasingStyle.Quint)
+                        tween(panelStroke, 0.22, { Transparency = 0.56 })
+                        tween(arrowButton, 0.2, { Rotation = 180 }, Enum.EasingStyle.Quint)
+                    else
+                        tween(holder, 0.2, {
+                            Size = UDim2.new(1, 0, 0, compactHeight),
+                        }, Enum.EasingStyle.Quint)
+                        tween(panel, 0.2, {
+                            Size = UDim2.new(1, 0, 0, 0),
+                            BackgroundTransparency = 1,
+                        }, Enum.EasingStyle.Quint)
+                        tween(panelStroke, 0.16, { Transparency = 1 })
+                        tween(arrowButton, 0.2, { Rotation = 0 }, Enum.EasingStyle.Quint)
+                        task.delay(0.22, function()
+                            if not expanded and panel.Parent then
+                                panel.Visible = false
+                            end
+                        end)
+                    end
+                end
 
                 local function refreshSelection()
                     selectedLabel.Text = selected ~= nil
@@ -1111,6 +1256,9 @@ function PhongUI:CreateWindow(options)
                 local function choose(option, fireCallback)
                     selected = option
                     refreshSelection()
+                    if expanded then
+                        setExpanded(false)
+                    end
                     if fireCallback ~= false and type(control.Callback) == "function" then
                         task.spawn(control.Callback, selected)
                     end
@@ -1157,6 +1305,10 @@ function PhongUI:CreateWindow(options)
                     emptyLabel.TextXAlignment = Enum.TextXAlignment.Center
                 end
 
+                arrowButton.MouseButton1Click:Connect(function()
+                    setExpanded(not expanded)
+                end)
+
                 local selectionBoxApi = {}
 
                 function selectionBoxApi:Get()
@@ -1189,6 +1341,14 @@ function PhongUI:CreateWindow(options)
                         copy[index] = option
                     end
                     return copy
+                end
+
+                function selectionBoxApi:SetExpanded(state)
+                    setExpanded(state)
+                end
+
+                function selectionBoxApi:IsExpanded()
+                    return expanded
                 end
 
                 refreshSelection()
@@ -1310,7 +1470,7 @@ function PhongUI:CreateWindow(options)
 end
 
 function PhongUI:GetVersion()
-    return "1.4-AuroraGlass-Responsive"
+    return "1.5-AuroraGlass-Collapsible"
 end
 
 function PhongUI:GetThemes()
