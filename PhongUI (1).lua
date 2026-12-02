@@ -1,8 +1,8 @@
 --[[
-    PhongUI Aurora Glass v1.7
+    PhongUI Aurora Crystal v1.8
     UI-only library for Roblox Studio experiences you own or are authorized to develop.
-    v1.7: Adds vertical scrolling to the tab sidebar when tabs exceed available height.
-          Preserves v1.6 drag movement for the full window and minimized floating icon.
+    v1.8: Enhances Aurora colors, animated glass reflections, glowing borders, and subtle sparkles.
+          Preserves draggable window, minimized icon, and scrollable tab sidebar.
 
     Install:
       1. Create a ModuleScript named "PhongUI" in ReplicatedStorage.
@@ -14,8 +14,8 @@
                Theme = "Aurora",
                LiquidGlass = true,
                AuroraAnimation = true,
-               GlassIntensity = 0.72,
-               GlassTransparency = 0.14,
+               GlassIntensity = 0.9,
+               GlassTransparency = 0.1,
            })
 
     This library handles UI and callbacks only. Put your feature logic in your own LocalScript.
@@ -31,14 +31,14 @@ local LocalPlayer = Players.LocalPlayer
 
 local Themes = {
     Aurora = {
-        Background = Color3.fromRGB(13, 17, 29),
-        Surface = Color3.fromRGB(21, 27, 43),
-        Surface2 = Color3.fromRGB(28, 36, 55),
-        Text = Color3.fromRGB(239, 245, 255),
-        Muted = Color3.fromRGB(151, 166, 190),
-        Accent = Color3.fromRGB(52, 205, 235),
-        Accent2 = Color3.fromRGB(125, 91, 255),
-        Stroke = Color3.fromRGB(75, 111, 160),
+        Background = Color3.fromRGB(10, 13, 29),
+        Surface = Color3.fromRGB(20, 24, 48),
+        Surface2 = Color3.fromRGB(32, 37, 68),
+        Text = Color3.fromRGB(246, 249, 255),
+        Muted = Color3.fromRGB(170, 183, 218),
+        Accent = Color3.fromRGB(62, 224, 255),
+        Accent2 = Color3.fromRGB(164, 91, 255),
+        Stroke = Color3.fromRGB(111, 133, 230),
     },
     Midnight = {
         Background = Color3.fromRGB(15, 17, 23),
@@ -243,6 +243,47 @@ local function addGlassSweep(parent, animated)
     return sweep
 end
 
+-- Small, low-cost glints that drift and softly pulse behind the controls.
+local function addSparkleLayer(parent, animated)
+    local layer = make("Frame", {
+        Name = "AuroraSparkles",
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        Size = UDim2.fromScale(1, 1),
+        ClipsDescendants = true,
+        ZIndex = 1,
+    }, parent)
+
+    local spots = {
+        {0.12, 0.16, 3}, {0.34, 0.31, 2}, {0.61, 0.13, 3},
+        {0.83, 0.27, 2}, {0.22, 0.72, 2}, {0.72, 0.78, 3},
+        {0.91, 0.58, 2}, {0.48, 0.88, 2},
+    }
+    for index, spot in ipairs(spots) do
+        local glint = make("Frame", {
+            Name = "Glint" .. index,
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(spot[1], spot[2]),
+            Size = UDim2.fromOffset(spot[3], spot[3]),
+            BackgroundColor3 = (index % 2 == 0) and Color3.fromRGB(190, 174, 255) or Color3.fromRGB(170, 245, 255),
+            BackgroundTransparency = 0.42,
+            BorderSizePixel = 0,
+            Rotation = 45,
+            ZIndex = 1,
+        }, layer)
+        corner(glint, 99)
+        if animated then
+            local drift = ((index % 2 == 0) and 5 or -5)
+            loopTween(glint, 2.4 + (index % 4) * 0.65, {
+                BackgroundTransparency = 0.92,
+                Size = UDim2.fromOffset(spot[3] + 2, spot[3] + 2),
+                Position = UDim2.new(spot[1], drift, spot[2], -drift),
+            }, Enum.EasingStyle.Sine)
+        end
+    end
+    return layer
+end
+
 local function makeButton(parent, theme, label, height)
     local button = make("TextButton", {
         AutoButtonColor = false,
@@ -366,21 +407,28 @@ function PhongUI:CreateWindow(options)
     corner(root, 15)
     local rootScale = make("UIScale", { Scale = 0.93 }, root)
     addGlassSweep(root, glassAnimationEnabled)
+    addSparkleLayer(root, glassAnimationEnabled)
     local rootStroke = applyGlass(root, theme, {
         BackgroundTransparency = glassTransparency,
-        Tint = 0.04 + (0.08 * glassIntensity),
+        Tint = 0.14 + (0.16 * glassIntensity),
         StrokeTransparency = 0.18,
         Thickness = 1.2,
         Animated = glassAnimationEnabled,
         AnimateStroke = false,
         Speed = 11,
     })
-    root.BackgroundTransparency = 1
-    rootStroke.Transparency = 1
+    root.BackgroundTransparency = math.max(0.06, glassTransparency)
+    rootStroke.Transparency = 0.2
+    if glassAnimationEnabled then
+        loopTween(rootStroke, 4.2, {
+            Color = theme.Accent2,
+            Transparency = 0.06,
+        }, Enum.EasingStyle.Sine)
+    end
 
     local topAccent = make("Frame", {
         Name = "AuroraAccent",
-        Size = UDim2.new(1, 0, 0, 3),
+        Size = UDim2.new(1, 0, 0, 4),
         BorderSizePixel = 0,
         BackgroundColor3 = theme.Accent,
     }, root)
@@ -388,7 +436,7 @@ function PhongUI:CreateWindow(options)
 
     local topbar = make("Frame", {
         Name = "Topbar",
-        Position = UDim2.fromOffset(0, 3),
+        Position = UDim2.fromOffset(0, 4),
         Size = UDim2.new(1, 0, 0, 54),
         BackgroundColor3 = theme.Surface,
         BackgroundTransparency = 0.2,
@@ -468,8 +516,8 @@ function PhongUI:CreateWindow(options)
 
     local body = make("Frame", {
         Name = "Body",
-        Position = UDim2.fromOffset(0, 57),
-        Size = UDim2.new(1, 0, 1, -57),
+        Position = UDim2.fromOffset(0, 58),
+        Size = UDim2.new(1, 0, 1, -58),
         BackgroundTransparency = 1,
     }, root)
 
@@ -1533,7 +1581,7 @@ function PhongUI:CreateWindow(options)
 end
 
 function PhongUI:GetVersion()
-    return "1.6-AuroraGlass-Drag"
+    return "1.8-AuroraCrystal"
 end
 
 function PhongUI:GetThemes()
