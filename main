@@ -1,8 +1,6 @@
 -- // PhongdzHub - Loadstring Version
 -- // Load thư viện từ GitHub
-local Library = loadstring(game:HttpGet(
-    "https://raw.githubusercontent.com/PHON94/UI-Phong/refs/heads/main/PhongUI%20(1).lua"
-))()
+local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/PHON94/UI-Phong/refs/heads/main/PhongUI%20(1).lua"))()
 
 -- // Tạo Window
 local Window = Library:CreateWindow({
