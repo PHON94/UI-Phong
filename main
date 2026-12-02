@@ -13,60 +13,65 @@ local Window = Library:CreateWindow({
     GlassTransparency = 0.12,
 })
 
--- =====================================================
 -- SERVICES
--- =====================================================
 local Players           = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService      = game:GetService("TweenService")
-local lp                = Players.LocalPlayer
-local CommF             = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("CommF_")
+local VirtualUser       = game:GetService("VirtualUser")
 
--- =====================================================
--- TABS
--- =====================================================
-local FarmingTab  = Window:CreateTab("Farming")
-local BonesTab    = Window:CreateTab("Bones")
-local SettingsTab = Window:CreateTab("Settings")
+local lp = Players.LocalPlayer
+local CommF = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("CommF_")
 
--- =====================================================
+-- TABS: Bones tab removed
+local FarmingTab    = Window:CreateTab("Farming")
+local SettingFarmTab = Window:CreateTab("Setting Farm")
+local SettingsTab   = Window:CreateTab("Settings")
+
 -- SHARED UTILS
--- =====================================================
+local activeTween
 
--- ToTarget: tween nhân vật tới CFrame đích (từ vxeze)
-local function ToTarget(cf, useNoclip)
+local function ToTarget(cf, useInstant)
     local char = lp.Character
-    local hrp  = char and char:FindFirstChild("HumanoidRootPart")
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
     if not hrp then return end
 
-    if useNoclip then
+    if activeTween then
+        pcall(function() activeTween:Cancel() end)
+        activeTween = nil
+    end
+
+    if useInstant then
         hrp.CFrame = cf
         return
     end
 
-    local goal = { CFrame = cf }
-    local info = TweenInfo.new(0.12, Enum.EasingStyle.Linear)
-    TweenService:Create(hrp, info, goal):Play()
+    local distance = (hrp.Position - cf.Position).Magnitude
+    local duration = math.clamp(distance / 250, 0.12, 1.5)
+    activeTween = TweenService:Create(
+        hrp,
+        TweenInfo.new(duration, Enum.EasingStyle.Linear),
+        { CFrame = cf }
+    )
+    activeTween:Play()
 end
 
--- Tìm mob gần nhất theo danh sách tên (từ vxeze tbl8 / DetectMobAura logic)
 local function FindNearestMob(nameList)
     local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
-    if not hrp then return nil end
+    local enemies = workspace:FindFirstChild("Enemies")
+    if not hrp or not enemies then return nil end
 
     local closest, closestDist = nil, math.huge
-    local enemies = workspace:FindFirstChild("Enemies")
-    if not enemies then return nil end
 
     for _, mob in ipairs(enemies:GetChildren()) do
         if mob:IsA("Model") and table.find(nameList, mob.Name) then
-            local mobHum = mob:FindFirstChildOfClass("Humanoid")
-            local mobHrp = mob:FindFirstChild("HumanoidRootPart")
-            if mobHum and mobHrp and mobHum.Health > 0 then
-                local dist = (mobHrp.Position - hrp.Position).Magnitude
+            local hum = mob:FindFirstChildOfClass("Humanoid")
+            local mobRoot = mob:FindFirstChild("HumanoidRootPart") or mob.PrimaryPart
+
+            if hum and mobRoot and hum.Health > 0 then
+                local dist = (mobRoot.Position - hrp.Position).Magnitude
                 if dist < closestDist then
                     closestDist = dist
-                    closest     = mob
+                    closest = mob
                 end
             end
         end
@@ -75,30 +80,24 @@ local function FindNearestMob(nameList)
     return closest
 end
 
--- Check quest hiện tại (từ vxeze HasQuest pattern)
 local function HasQuest()
     local ok, result = pcall(function()
-        return lp.Data.QuestData.Name.Value ~= ""
+        local data = lp:FindFirstChild("Data")
+        local questData = data and data:FindFirstChild("QuestData")
+        local questName = questData and questData:FindFirstChild("Name")
+        return questName and questName.Value ~= ""
     end)
-    return ok and result
+    return ok and result == true
 end
 
--- Lấy tên quest mob đang có (từ vxeze GetQuestMob pattern)
-local function GetQuestMobName()
-    local ok, result = pcall(function()
-        return lp.Data.QuestData.Name.Value
-    end)
-    return ok and result or nil
-end
-
--- Đếm Bones trong inventory (port thẳng từ vxeze BoneCount)
 local function BoneCount()
     local ok, count = pcall(function()
         local items = CommF:InvokeServer("getInventory")
         if type(items) ~= "table" then return 0 end
+
         for _, item in ipairs(items) do
             if item.Name == "Bones" then
-                return item.Count or 0
+                return tonumber(item.Count) or 0
             end
         end
         return 0
@@ -106,7 +105,6 @@ local function BoneCount()
     return ok and count or 0
 end
 
--- Phát hiện DinoBone drop trên map (port thẳng từ vxeze DetectBone)
 local function DetectBone()
     for _, obj in ipairs(workspace:GetChildren()) do
         if obj.Name == "DinoBone" then
@@ -116,21 +114,21 @@ local function DetectBone()
     return nil
 end
 
--- Check Raid/Prehistoric timer đang hiện (từ vxeze guard condition)
 local function IsRaidTimerVisible()
     local ok, result = pcall(function()
-        local gui = lp.PlayerGui:FindFirstChild("Main")
-        if not gui then return false end
-        local topHUD = gui:FindFirstChild("TopHUDList")
+        local main = lp.PlayerGui:FindFirstChild("Main")
+        local topHUD = main and main:FindFirstChild("TopHUDList")
         if not topHUD then return false end
+
         local prehistoric = topHUD:FindFirstChild("PrehistoricRaidTimer")
-        local raid        = topHUD:FindFirstChild("RaidTimer")
-        return (prehistoric and prehistoric.Visible) or (raid and raid.Visible)
+        local raid = topHUD:FindFirstChild("RaidTimer")
+
+        return (prehistoric and prehistoric.Visible == true)
+            or (raid and raid.Visible == true)
     end)
-    return ok and result
+    return ok and result == true
 end
 
--- Accept quest tại HauntedQuest2 NPC (port từ vxeze QuestBoneAndkatakuri)
 local function AcceptHauntedQuest()
     local ok = pcall(function()
         CommF:InvokeServer("StartQuest", "HauntedQuest2", 2)
@@ -138,9 +136,74 @@ local function AcceptHauntedQuest()
     return ok
 end
 
--- =====================================================
--- BONE MOB LIST (tbl8 từ vxeze line 8831)
--- =====================================================
+-- Weapon selection follows Banana Cat's ToolTip-based NameWeapon logic.
+local SelectedWeapon
+
+local function NameWeapon(toolTip)
+    local backpack = lp:FindFirstChildOfClass("Backpack")
+    local char = lp.Character
+
+    for _, container in ipairs({ backpack, char }) do
+        if container then
+            for _, tool in ipairs(container:GetChildren()) do
+                if tool:IsA("Tool") and tool.ToolTip == toolTip then
+                    return tool
+                end
+            end
+        end
+    end
+
+    return nil
+end
+
+local function EquipSelectedWeapon()
+    local category = (SelectedWeapon and SelectedWeapon:Get()) or "Melee"
+    local tool = NameWeapon(category)
+    if not tool then return nil end
+
+    local char = lp.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if hum and tool.Parent ~= char then
+        pcall(function()
+            hum:EquipTool(tool)
+        end)
+    end
+
+    return tool
+end
+
+local function AttackTarget(target)
+    if not target or not target.Parent then return end
+
+    local hum = target:FindFirstChildOfClass("Humanoid")
+    local targetRoot = target:FindFirstChild("HumanoidRootPart")
+    local char = lp.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+
+    if not hum or hum.Health <= 0 or not targetRoot or not hrp then return end
+    if (hrp.Position - targetRoot.Position).Magnitude > 75 then return end
+
+    -- Equip the selected category using the BNN ToolTip lookup.
+    local tool = EquipSelectedWeapon()
+    if not tool then
+        return
+    end
+    char = lp.Character or char
+
+    -- Use the normal in-game primary attack input.
+    pcall(function()
+        VirtualUser:CaptureController()
+        VirtualUser:Button1Down(Vector2.new(0, 0), workspace.CurrentCamera.CFrame)
+        task.wait(0.05)
+        VirtualUser:Button1Up(Vector2.new(0, 0), workspace.CurrentCamera.CFrame)
+    end)
+
+    if tool then
+        pcall(function() tool:Activate() end)
+    end
+end
+
+-- BONE MOB LIST: Vxeze tbl8
 local BONE_MOBS = {
     "Reborn Skeleton",
     "Demonic Soul",
@@ -148,287 +211,371 @@ local BONE_MOBS = {
     "Posessed Mummy",
 }
 
--- =====================================================
 -- STATE
--- =====================================================
-local farmRunning   = false
-local farmThread    = nil
-local boneRunning   = false
-local boneThread    = nil
-local collectRunning = false
-local collectThread  = nil
+local farmRunning = false
+local farmThread = nil
+local farmMode = nil
+local tradeRunning = false
+local tradeThread = nil
 
--- =====================================================
--- TAB: FARMING (Farm Level giữ nguyên)
--- =====================================================
-local FarmSection  = FarmingTab:CreateSection("Farm Settings")
-local FarmStatus   = FarmSection:CreateLabel({ Name = "Status: Idle" })
-local SpeedSlider  = FarmSection:CreateSlider({
-    Name     = "Walk Speed",
-    Min      = 16,
-    Max      = 100,
-    Default  = 16,
+-- FARMING TAB
+local FarmSection = FarmingTab:CreateSection("Farm Settings")
+local FarmStatus = FarmSection:CreateLabel({ Name = "Status: Idle" })
+local BoneCountLabel = FarmSection:CreateLabel({ Name = "Bones: —" })
+
+FarmSection:CreateSlider({
+    Name = "Walk Speed",
+    Min = 16,
+    Max = 100,
+    Default = 16,
     Callback = function(v)
         local char = lp.Character
-        local hum  = char and char:FindFirstChildOfClass("Humanoid")
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
         if hum then hum.WalkSpeed = v end
     end,
 })
 
+local SelectedFarm = FarmSection:CreateSelectionBox({
+    Name = "Select Farm",
+    Options = { "Farm Level", "Farm Bones" },
+    Placeholder = "Choose farming mode",
+    Height = 90,
+})
+
+-- BNN-style weapon category selector (Melee / Sword / Blox Fruit).
+local WeaponSection = SettingFarmTab:CreateSection("Farm Weapon")
+local SelectedWeaponLabel = WeaponSection:CreateLabel({
+    Name = "Choose which weapon category the farm should equip.",
+})
+SelectedWeapon = WeaponSection:CreateSelectionBox({
+    Name = "Select Weapon",
+    Options = { "Melee", "Sword", "Blox Fruit" },
+    Placeholder = "Choose weapon category",
+    Height = 90,
+})
+
 local function stopFarm()
     farmRunning = false
-    if farmThread then task.cancel(farmThread) farmThread = nil end
+    if activeTween then
+        pcall(function() activeTween:Cancel() end)
+        activeTween = nil
+    end
+    if farmThread then
+        pcall(task.cancel, farmThread)
+        farmThread = nil
+    end
     FarmStatus:Set("Status: Idle")
 end
 
+-- Keep the existing Farm Level behavior unchanged.
 local function farmLevelLoop()
-    while farmRunning do
-        task.wait(0.1)
+    local lastAttack = 0
+
+    while farmRunning and farmMode == "Farm Level" do
+        task.wait(0.15)
+
         local ok = pcall(function()
             local char = lp.Character
-            if not char then return end
-            local hum = char:FindFirstChildOfClass("Humanoid")
-            if not hum or hum.Health <= 0 then return end
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            if not hum or hum.Health <= 0 or not hrp then return end
 
             local mob = FindNearestMob(BONE_MOBS)
-            if mob and mob.PrimaryPart then
-                ToTarget(mob.PrimaryPart.CFrame * CFrame.new(0, 0, -3.5))
-                FarmStatus:Set("Status: Farming → " .. mob.Name)
+            if mob then
+                local mobRoot = mob:FindFirstChild("HumanoidRootPart") or mob.PrimaryPart
+                if mobRoot then
+                    local distance = (hrp.Position - mobRoot.Position).Magnitude
+                    if distance > 9 then
+                        ToTarget(mobRoot.CFrame * CFrame.new(0, 0, -3.5))
+                    elseif os.clock() - lastAttack >= 0.18 then
+                        lastAttack = os.clock()
+                        AttackTarget(mob)
+                    end
+                    FarmStatus:Set("Status: Farming → " .. mob.Name)
+                end
             else
                 FarmStatus:Set("Status: Searching mob...")
             end
         end)
-        if not ok then task.wait(1) end
+
+        if not ok then task.wait(0.5) end
     end
 end
 
-local SelectedFarm = FarmSection:CreateSelectionBox({
-    Name        = "Select Farm",
-    Options     = { "Farm Level", "Farm Bones" },
-    Placeholder = "Choose farming mode",
-    Height      = 90,
-})
+-- Integrated Bone Farm flow based on Vxeze's Bone method:
+-- HauntedQuest2 -> tbl8 mobs -> DinoBone drops -> inventory count.
+local function farmBonesLoop()
+    local lastQuestAttempt = 0
+    local lastAttack = 0
 
-local StartFarm = FarmSection:CreateToggle({
-    Name     = "Start Farm",
-    Default  = false,
+    while farmRunning and farmMode == "Farm Bones" do
+        task.wait(0.12)
+
+        local ok = pcall(function()
+            local char = lp.Character
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+
+            if not hum or hum.Health <= 0 or not hrp then
+                FarmStatus:Set("Status: Waiting for character...")
+                return
+            end
+
+            -- Collect DinoBone only when neither raid timer is active.
+            local droppedBone = DetectBone()
+            if droppedBone and not IsRaidTimerVisible() then
+                local targetCF
+                if droppedBone:IsA("BasePart") then
+                    targetCF = droppedBone.CFrame
+                elseif droppedBone:IsA("Model") then
+                    targetCF = droppedBone:GetPivot()
+                end
+
+                if targetCF then
+                    ToTarget(targetCF)
+                    FarmStatus:Set("Status: Collecting DinoBone drop 🦴")
+                    return
+                end
+            end
+
+            -- Accept HauntedQuest2 periodically when no quest is active.
+            if not HasQuest() then
+                if os.clock() - lastQuestAttempt >= 3 then
+                    lastQuestAttempt = os.clock()
+                    AcceptHauntedQuest()
+                    FarmStatus:Set("Status: Requesting Haunted Quest...")
+                end
+            end
+
+            -- Find the nearest living mob from Vxeze's Bone mob list.
+            local mob = FindNearestMob(BONE_MOBS)
+            if not mob then
+                FarmStatus:Set("Status: Searching Bone mobs...")
+                return
+            end
+
+            local mobHum = mob:FindFirstChildOfClass("Humanoid")
+            local mobRoot = mob:FindFirstChild("HumanoidRootPart") or mob.PrimaryPart
+            if not mobHum or mobHum.Health <= 0 or not mobRoot then return end
+
+            local distance = (hrp.Position - mobRoot.Position).Magnitude
+            if distance > 9 then
+                ToTarget(mobRoot.CFrame * CFrame.new(0, 2, -4))
+            else
+                if os.clock() - lastAttack >= 0.18 then
+                    lastAttack = os.clock()
+                    AttackTarget(mob)
+                end
+            end
+
+            FarmStatus:Set("Status: Farming Bones → " .. mob.Name)
+        end)
+
+        if not ok then
+            FarmStatus:Set("Status: Bone Farm retrying...")
+            task.wait(0.5)
+        end
+    end
+
+    if not farmRunning then
+        FarmStatus:Set("Status: Idle")
+    end
+end
+
+local StartFarm
+StartFarm = FarmSection:CreateToggle({
+    Name = "Start Farm",
+    Default = false,
     Callback = function(enabled)
         if enabled then
             local mode = SelectedFarm:Get()
             if not mode then
-                Window:Notify({ Title = "PhongdzHub", Content = "Select a farming mode first!", Duration = 3 })
+                Window:Notify({
+                    Title = "PhongdzHub",
+                    Content = "Select a farming mode first!",
+                    Duration = 3,
+                })
                 StartFarm:Set(false)
                 return
             end
+
+            stopFarm()
             farmRunning = true
+            farmMode = mode
+
             if mode == "Farm Level" then
                 FarmStatus:Set("Status: Starting Farm Level...")
                 farmThread = task.spawn(farmLevelLoop)
             elseif mode == "Farm Bones" then
-                FarmStatus:Set("Status: Handing off to Bones tab...")
-                -- Bone farm diều khiển ở tab riêng
-                boneRunning = true
+                FarmStatus:Set("Status: Starting Bone Farm...")
+                farmThread = task.spawn(farmBonesLoop)
             end
         else
             stopFarm()
-            boneRunning = false
-            Window:Notify({ Title = "PhongdzHub", Content = "Farm stopped.", Duration = 2 })
+            Window:Notify({
+                Title = "PhongdzHub",
+                Content = "Farm stopped.",
+                Duration = 2,
+            })
         end
     end,
 })
 
--- =====================================================
--- TAB: BONES — toàn bộ port từ vxeze
--- =====================================================
-local BoneSection = BonesTab:CreateSection("Bone Farm")
-
--- Status labels
-local BoneStatus     = BoneSection:CreateLabel({ Name = "Status: Idle" })
-local BoneCountLabel = BoneSection:CreateLabel({ Name = "Bones: —" })
-
--- Auto update bone count mỗi 3s (từ vxeze BoneCount loop)
-task.spawn(function()
-    while true do
-        task.wait(3)
-        pcall(function()
-            local count = BoneCount()
-            local needed = 50
-            local suffix = count >= needed
-                and "🟢 Can Trade"
-                or ("🔴 Need " .. (needed - count) .. " more")
-            BoneCountLabel:Set("Bones: " .. count .. " | " .. suffix)
-        end)
-    end
-end)
-
--- ── TOGGLE: Auto Farm Bone Mobs ──────────────────────
--- Port từ vxeze FarmMethod "Bone" + tbl8
--- Scan enemies, tp sát mob, attack loop
-local BoneFarmToggle = BoneSection:CreateToggle({
-    Name     = "Auto Farm Bone Mobs",
-    Default  = false,
+-- Auto trade moved from the old Bones tab into Farming.
+local AutoTradeBone = FarmSection:CreateToggle({
+    Name = "Auto Trade Bone (50)",
+    Default = false,
     Callback = function(enabled)
+        tradeRunning = enabled
+
         if enabled then
-            boneRunning = true
-            boneThread  = task.spawn(function()
-                while boneRunning do
-                    task.wait(0.1)
-                    pcall(function()
-                        local char = lp.Character
-                        if not char then return end
-                        local hum = char:FindFirstChildOfClass("Humanoid")
-                        if not hum or hum.Health <= 0 then
-                            task.wait(1)
-                            return
-                        end
+            if tradeThread then
+                pcall(task.cancel, tradeThread)
+                tradeThread = nil
+            end
 
-                        -- Ưu tiên collect DinoBone drop trước (từ vxeze guard)
-                        local bone = DetectBone()
-                        if bone and not IsRaidTimerVisible() then
-                            ToTarget(bone.CFrame)
-                            BoneStatus:Set("Status: Collecting drop 🦴")
-                            return
-                        end
-
-                        -- Tìm mob xương gần nhất (tbl8)
-                        local mob = FindNearestMob(BONE_MOBS)
-                        if mob and mob.PrimaryPart then
-                            local hrp     = char:FindFirstChild("HumanoidRootPart")
-                            local mobPos  = mob.PrimaryPart.Position
-                            local dist    = hrp and (hrp.Position - mobPos).Magnitude or 999
-
-                            -- Nếu còn xa → tp lại gần
-                            if dist > 10 then
-                                ToTarget(mob.PrimaryPart.CFrame * CFrame.new(0, 2, -4))
-                            end
-
-                            BoneStatus:Set("Status: Farming → " .. mob.Name)
-                        else
-                            BoneStatus:Set("Status: No bone mob found, waiting...")
-                            task.wait(1)
-                        end
-                    end)
-                end
-                BoneStatus:Set("Status: Idle")
-            end)
-        else
-            boneRunning = false
-            if boneThread then task.cancel(boneThread) boneThread = nil end
-            BoneStatus:Set("Status: Idle")
-            Window:Notify({ Title = "PhongdzHub", Content = "Bone farm stopped.", Duration = 2 })
-        end
-    end,
-})
-
--- ── TOGGLE: Auto Accept Haunted Quest ───────────────
--- Port từ vxeze QuestBoneAndkatakuri("HauntedQuest2", 2)
-local AutoQuestToggle = BoneSection:CreateToggle({
-    Name     = "Auto Accept Haunted Quest",
-    Default  = false,
-    Callback = function(enabled)
-        if enabled then
-            task.spawn(function()
-                while AutoQuestToggle:Get() do
-                    task.wait(2)
-                    pcall(function()
-                        if not HasQuest() then
-                            AcceptHauntedQuest()
-                            BoneStatus:Set("Status: Accepting quest...")
-                        end
-                    end)
-                end
-            end)
-        end
-    end,
-})
-
--- ── TOGGLE: Auto Collect DinoBone Drop ──────────────
--- Port thẳng từ vxeze DetectBone + ToTarget loop (line 30412)
-local CollectToggle = BoneSection:CreateToggle({
-    Name     = "Auto Collect DinoBone Drop",
-    Default  = false,
-    Callback = function(enabled)
-        if enabled then
-            collectRunning = true
-            collectThread  = task.spawn(function()
-                while collectRunning do
-                    task.wait(0.1)
-                    pcall(function()
-                        local bone = DetectBone()
-                        -- guard: không collect khi raid đang diễn ra (từ vxeze line 30416)
-                        if bone and not IsRaidTimerVisible() then
-                            ToTarget(bone.CFrame)
-                        end
-                    end)
-                end
-            end)
-        else
-            collectRunning = false
-            if collectThread then task.cancel(collectThread) collectThread = nil end
-        end
-    end,
-})
-
--- ── TOGGLE: Auto Trade Bone ─────────────────────────
--- Port từ vxeze line 27200 + CommF "Bones", "Buy"
-local AutoTradeBone = BoneSection:CreateToggle({
-    Name     = "Auto Trade Bone (need 50)",
-    Default  = false,
-    Callback = function(enabled)
-        if enabled then
-            task.spawn(function()
-                while AutoTradeBone:Get() do
+            tradeThread = task.spawn(function()
+                while tradeRunning do
                     task.wait(5)
+
                     pcall(function()
                         local count = BoneCount()
                         if count >= 50 then
                             CommF:InvokeServer("Bones", "Buy", 1, 1)
-                            BoneStatus:Set("Status: Trading bones 🔄")
+                            FarmStatus:Set("Status: Trading Bones...")
                             Window:Notify({
-                                Title   = "PhongdzHub",
-                                Content = "Traded bones! Count was: " .. count,
+                                Title = "PhongdzHub",
+                                Content = "Bone trade request sent. Inventory: " .. count,
                                 Duration = 3,
                             })
                         end
                     end)
                 end
             end)
+        elseif tradeThread then
+            pcall(task.cancel, tradeThread)
+            tradeThread = nil
         end
     end,
 })
 
--- =====================================================
--- TAB: SETTINGS
--- =====================================================
+-- Update Bone inventory label while the UI is open.
+task.spawn(function()
+    while task.wait(3) do
+        if not Window then break end
+
+        pcall(function()
+            local count = BoneCount()
+            local suffix = count >= 50
+                and "🟢 Can Trade"
+                or ("🔴 Need " .. (50 - count) .. " more")
+
+            BoneCountLabel:Set("Bones: " .. count .. " | " .. suffix)
+        end)
+    end
+end)
+
+-- SETTINGS TAB
 local SettingsSection = SettingsTab:CreateSection("General")
 
+-- Banana Cat / BNN CombatFramework Super Fast Attack.
+local SuperFastAttackEnabled = false
+local CombatFrameworkData = nil
+
+pcall(function()
+    local playerScripts = lp:WaitForChild("PlayerScripts")
+    local combatModule = require(playerScripts:WaitForChild("CombatFramework"))
+    local getUps = getupvalues or (debug and debug.getupvalues)
+
+    if type(getUps) == "function" then
+        local upvalues = getUps(combatModule)
+        CombatFrameworkData = upvalues and upvalues[2]
+    end
+end)
+
+local function SuperFastAttackOnce()
+    if not SuperFastAttackEnabled then return end
+
+    local controller = CombatFrameworkData and CombatFrameworkData.activeController
+    if not controller then return end
+
+    pcall(function()
+        controller.hitboxMagnitude = 60
+        controller.timeToNextAttack = 0
+        controller.attacking = false
+        controller.increment = 3
+        controller.blocking = false
+        controller.timeToNextBlock = 0
+
+        if controller.attack then
+            controller:attack()
+        end
+
+        local char = lp.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if hum then hum.Sit = false end
+    end)
+end
+
+SettingsSection:CreateToggle({
+    Name = "Super Fast Attack",
+    Default = false,
+    Callback = function(enabled)
+        SuperFastAttackEnabled = enabled == true
+        if SuperFastAttackEnabled and not CombatFrameworkData then
+            pcall(function()
+                local combatModule = require(lp:WaitForChild("PlayerScripts"):WaitForChild("CombatFramework"))
+                local getUps = getupvalues or (debug and debug.getupvalues)
+                if type(getUps) == "function" then
+                    local upvalues = getUps(combatModule)
+                    CombatFrameworkData = upvalues and upvalues[2]
+                end
+            end)
+        end
+
+        Window:Notify({
+            Title = "PhongdzHub",
+            Content = SuperFastAttackEnabled and "Super Fast Attack enabled." or "Super Fast Attack disabled.",
+            Duration = 2,
+        })
+    end,
+})
+
+task.spawn(function()
+    while task.wait() do
+        if SuperFastAttackEnabled then
+            SuperFastAttackOnce()
+        end
+    end
+end)
+
 SettingsSection:CreateParagraph({
-    Title   = "PhongdzHub v1.1",
-    Content = "Bone farm logic ported từ Vxeze. Sea 3 mobs: Reborn Skeleton, Demonic Soul, Living Zombie, Posessed Mummy.",
+    Title = "PhongdzHub v1.3",
+    Content = "Added BNN-style farm weapon selection and Banana Cat Super Fast Attack.",
 })
 
 SettingsSection:CreateDivider()
 
 SettingsSection:CreateButton({
-    Name     = "Stop All & Close",
+    Name = "Stop All & Close",
     Callback = function()
-        farmRunning    = false
-        boneRunning    = false
-        collectRunning = false
-        if farmThread    then task.cancel(farmThread)    end
-        if boneThread    then task.cancel(boneThread)    end
-        if collectThread then task.cancel(collectThread) end
+        stopFarm()
+
+        tradeRunning = false
+        if tradeThread then
+            pcall(task.cancel, tradeThread)
+            tradeThread = nil
+        end
+
         Window:Destroy()
     end,
 })
 
--- =====================================================
 -- STARTUP
--- =====================================================
 task.delay(0.8, function()
     Window:Notify({
-        Title   = "PhongdzHub",
-        Content = "Loaded! Bone farm ready, boss man 🦴",
+        Title = "PhongdzHub",
+        Content = "Loaded! Farm modes, weapon selection and Super Fast Attack are ready.",
         Duration = 4,
     })
 end)
