@@ -649,7 +649,7 @@ function PhongUI:CreateWindow(options)
 
             dragging = true
             dragTarget = target
-            dragStart = input.Position
+            dragStart = Vector2.new(input.Position.X, input.Position.Y)
             local object = target == "window" and root or miniIcon
             dragCenter = object.AbsolutePosition + (object.AbsoluteSize * 0.5)
             dragMoved = false
@@ -688,7 +688,8 @@ function PhongUI:CreateWindow(options)
                 return
             end
 
-            local delta = input.Position - dragStart
+            local rawDelta = input.Position - dragStart
+            local delta = Vector2.new(rawDelta.X, rawDelta.Y)
             if delta.Magnitude >= DRAG_THRESHOLD then
                 dragMoved = true
                 if dragTarget == "icon" then
