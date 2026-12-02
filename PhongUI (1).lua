@@ -1,8 +1,8 @@
 --[[
-    PhongUI Aurora Crystal v1.8
+    PhongUI Aurora Crystal v1.9
     UI-only library for Roblox Studio experiences you own or are authorized to develop.
-    v1.8: Enhances Aurora colors, animated glass reflections, glowing borders, and subtle sparkles.
-          Preserves draggable window, minimized icon, and scrollable tab sidebar.
+    v1.9: Fixes window dragging by detecting pointer input globally over the title bar.
+          Preserves Aurora effects, minimized icon dragging, and scrollable tab sidebar.
 
     Install:
       1. Create a ModuleScript named "PhongUI" in ReplicatedStorage.
@@ -655,12 +655,31 @@ function PhongUI:CreateWindow(options)
             dragMoved = false
         end
 
-        trackConnection(topbar.InputBegan:Connect(function(input)
-            beginDrag(input, "window")
-        end))
+        local function pointInside(guiObject, position)
+            local guiPosition = guiObject.AbsolutePosition
+            local guiSize = guiObject.AbsoluteSize
+            return position.X >= guiPosition.X
+                and position.X <= guiPosition.X + guiSize.X
+                and position.Y >= guiPosition.Y
+                and position.Y <= guiPosition.Y + guiSize.Y
+        end
 
-        trackConnection(miniIcon.InputBegan:Connect(function(input)
-            beginDrag(input, "icon")
+        -- Listen globally instead of relying on Topbar.InputBegan bubbling from
+        -- its child labels/buttons. Roblox GUI input does not bubble to parents.
+        trackConnection(UserInputService.InputBegan:Connect(function(input)
+            if input.UserInputType ~= Enum.UserInputType.MouseButton1
+                and input.UserInputType ~= Enum.UserInputType.Touch then
+                return
+            end
+
+            local pointer = Vector2.new(input.Position.X, input.Position.Y)
+            if root.Visible and pointInside(topbar, pointer)
+                and not pointInside(minimize, pointer)
+                and not pointInside(close, pointer) then
+                beginDrag(input, "window")
+            elseif miniIcon.Visible and pointInside(miniIcon, pointer) then
+                beginDrag(input, "icon")
+            end
         end))
 
         trackConnection(UserInputService.InputChanged:Connect(function(input)
