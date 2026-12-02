@@ -1,7 +1,7 @@
 --[[
-    PhongUI Aurora Glass v1.5
+    PhongUI Aurora Glass v1.6
     UI-only library for Roblox Studio experiences you own or are authorized to develop.
-    v1.5: Adds a floating restore icon and collapsible SelectionBox with animated reveal.
+    v1.6: Adds drag movement for both the full window and minimized floating icon.
           Preserves responsive sizing, Liquid Glass styling, and public component APIs.
 
     Install:
@@ -393,6 +393,7 @@ function PhongUI:CreateWindow(options)
         BackgroundColor3 = theme.Surface,
         BackgroundTransparency = 0.2,
         BorderSizePixel = 0,
+        Active = true,
     }, root)
     applyGlass(topbar, theme, {
         BackgroundTransparency = 0.2,
@@ -558,48 +559,105 @@ function PhongUI:CreateWindow(options)
         task.defer(updateResponsiveLayout)
     end))
 
-    -- Dragging is clamped to the current viewport so the window stays reachable.
+    -- Drag both the full window and the minimized icon. Keep either one inside
+    -- the viewport, and distinguish an icon drag from a normal restore click.
     do
         local dragging = false
-        local dragStart, dragCenter
+        local dragTarget = nil
+        local dragStart = nil
+        local dragCenter = nil
+        local dragMoved = false
+        local suppressMiniClick = false
+        local DRAG_THRESHOLD = 5
 
-        topbar.InputBegan:Connect(function(input)
-            if input.UserInputType == Enum.UserInputType.MouseButton1
-                or input.UserInputType == Enum.UserInputType.Touch then
-                dragging = true
-                dragStart = input.Position
-                dragCenter = root.AbsolutePosition + (root.AbsoluteSize * 0.5)
+        local function clampCenter(center, guiSize)
+            local viewport = getViewportSize()
+            local halfSize = guiSize * 0.5
+            local minX = math.min(halfSize.X + 8, viewport.X * 0.5)
+            local maxX = math.max(viewport.X - halfSize.X - 8, minX)
+            local minY = math.min(halfSize.Y + 8, viewport.Y * 0.5)
+            local maxY = math.max(viewport.Y - halfSize.Y - 8, minY)
+
+            return Vector2.new(
+                math.clamp(center.X, minX, maxX),
+                math.clamp(center.Y, minY, maxY)
+            )
+        end
+
+        local function beginDrag(input, target)
+            if input.UserInputType ~= Enum.UserInputType.MouseButton1
+                and input.UserInputType ~= Enum.UserInputType.Touch then
+                return
             end
-        end)
+
+            dragging = true
+            dragTarget = target
+            dragStart = input.Position
+            local object = target == "window" and root or miniIcon
+            dragCenter = object.AbsolutePosition + (object.AbsoluteSize * 0.5)
+            dragMoved = false
+        end
+
+        trackConnection(topbar.InputBegan:Connect(function(input)
+            beginDrag(input, "window")
+        end))
+
+        trackConnection(miniIcon.InputBegan:Connect(function(input)
+            beginDrag(input, "icon")
+        end))
 
         trackConnection(UserInputService.InputChanged:Connect(function(input)
-            if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
-                or input.UserInputType == Enum.UserInputType.Touch) then
+            if not dragging or (input.UserInputType ~= Enum.UserInputType.MouseMovement
+                and input.UserInputType ~= Enum.UserInputType.Touch) then
+                return
+            end
+
+            local delta = input.Position - dragStart
+            if delta.Magnitude >= DRAG_THRESHOLD then
+                dragMoved = true
+                if dragTarget == "icon" then
+                    suppressMiniClick = true
+                end
+            end
+            if not dragMoved then return end
+
+            local object = dragTarget == "window" and root or miniIcon
+            local targetCenter = clampCenter(dragCenter + delta, object.AbsoluteSize)
+
+            if dragTarget == "window" then
                 local viewport = getViewportSize()
-                local halfSize = root.AbsoluteSize * 0.5
-                local targetCenter = dragCenter + (input.Position - dragStart)
-                local minX = math.min(halfSize.X + 8, viewport.X * 0.5)
-                local maxX = math.max(viewport.X - halfSize.X - 8, minX)
-                local minY = math.min(halfSize.Y + 8, viewport.Y * 0.5)
-                local maxY = math.max(viewport.Y - halfSize.Y - 8, minY)
-
-                targetCenter = Vector2.new(
-                    math.clamp(targetCenter.X, minX, maxX),
-                    math.clamp(targetCenter.Y, minY, maxY)
-                )
-
                 root.Position = UDim2.new(
                     0.5, targetCenter.X - (viewport.X * 0.5),
                     0.5, targetCenter.Y - (viewport.Y * 0.5)
                 )
+            else
+                miniIcon.Position = UDim2.fromOffset(targetCenter.X, targetCenter.Y)
             end
         end))
 
         trackConnection(UserInputService.InputEnded:Connect(function(input)
             if input.UserInputType == Enum.UserInputType.MouseButton1
                 or input.UserInputType == Enum.UserInputType.Touch then
+                if dragging and dragTarget == "icon" and dragMoved then
+                    suppressMiniClick = true
+                    task.delay(0.25, function()
+                        suppressMiniClick = false
+                    end)
+                end
                 dragging = false
+                dragTarget = nil
+                dragStart = nil
+                dragCenter = nil
+                dragMoved = false
             end
+        end))
+
+        trackConnection(miniIcon.MouseButton1Click:Connect(function()
+            if suppressMiniClick then
+                suppressMiniClick = false
+                return
+            end
+            window:SetMinimized(false)
         end))
     end
     local function setMinimized(shouldMinimize)
@@ -640,10 +698,6 @@ function PhongUI:CreateWindow(options)
 
     minimize.MouseButton1Click:Connect(function()
         setMinimized(true)
-    end)
-
-    miniIcon.MouseButton1Click:Connect(function()
-        setMinimized(false)
     end)
 
     function window:SetMinimized(state)
@@ -1470,7 +1524,7 @@ function PhongUI:CreateWindow(options)
 end
 
 function PhongUI:GetVersion()
-    return "1.5-AuroraGlass-Collapsible"
+    return "1.6-AuroraGlass-Drag"
 end
 
 function PhongUI:GetThemes()
