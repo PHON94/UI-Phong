@@ -80,14 +80,37 @@ local function FindNearestMob(nameList)
     return closest
 end
 
+local HAUNTED_QUEST_NAME = "HauntedQuest2"
+local HAUNTED_QUEST_ID = 2 -- Banana Cat FarmMethod uses HauntedQuest2, quest index 2.
+local HAUNTED_QUEST_CFRAME = CFrame.new(-9516.9931640625, 178.00651550293, 6078.4653320313)
+
 local function HasQuest()
-    local ok, result = pcall(function()
-        local data = lp:FindFirstChild("Data")
-        local questData = data and data:FindFirstChild("QuestData")
-        local questName = questData and questData:FindFirstChild("Name")
-        return questName and questName.Value ~= ""
+    local ok, visible = pcall(function()
+        local main = lp:WaitForChild("PlayerGui"):FindFirstChild("Main")
+        local quest = main and main:FindFirstChild("Quest")
+        return quest and quest.Visible == true
     end)
-    return ok and result == true
+    return ok and visible == true
+end
+
+-- Banana Cat's QuestBoneAndkatakuri flow: move to the Haunted Quest NPC,
+-- then request StartQuest once the player is within interaction distance.
+local function AcceptHauntedQuest()
+    local char = lp.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not hrp or not hum or hum.Health <= 0 then return false end
+
+    if (HAUNTED_QUEST_CFRAME.Position - hrp.Position).Magnitude > 8 then
+        ToTarget(HAUNTED_QUEST_CFRAME * CFrame.new(0, 4, 2), true)
+        return false
+    end
+
+    local ok = pcall(function()
+        CommF:InvokeServer("StartQuest", HAUNTED_QUEST_NAME, HAUNTED_QUEST_ID)
+    end)
+    task.wait(0.5)
+    return ok
 end
 
 local function BoneCount()
@@ -129,12 +152,6 @@ local function IsRaidTimerVisible()
     return ok and result == true
 end
 
-local function AcceptHauntedQuest()
-    local ok = pcall(function()
-        CommF:InvokeServer("StartQuest", "HauntedQuest2", 2)
-    end)
-    return ok
-end
 
 -- Weapon selection follows Banana Cat's ToolTip-based NameWeapon logic.
 local SelectedWeapon
@@ -172,37 +189,40 @@ local function EquipSelectedWeapon()
     return tool
 end
 
+-- Forward declarations: Farm Bones can call the Banana Cat CombatFramework attack.
+local SuperFastAttackEnabled = false
+local CombatFrameworkData = nil
+local SuperFastAttackOnce
+
 local function AttackTarget(target)
     if not target or not target.Parent then return end
 
     local hum = target:FindFirstChildOfClass("Humanoid")
-    local targetRoot = target:FindFirstChild("HumanoidRootPart")
+    local targetRoot = target:FindFirstChild("HumanoidRootPart") or target.PrimaryPart
     local char = lp.Character
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
 
     if not hum or hum.Health <= 0 or not targetRoot or not hrp then return end
     if (hrp.Position - targetRoot.Position).Magnitude > 75 then return end
 
-    -- Equip the selected category using the BNN ToolTip lookup.
     local tool = EquipSelectedWeapon()
-    if not tool then
+    if not tool then return end
+
+    -- BNN CombatFramework attack is used when Super Fast Attack is enabled.
+    if SuperFastAttackEnabled and SuperFastAttackOnce then
+        SuperFastAttackOnce()
         return
     end
-    char = lp.Character or char
 
-    -- Use the normal in-game primary attack input.
+    -- Normal attack fallback when the BNN toggle is off.
     pcall(function()
         VirtualUser:CaptureController()
         VirtualUser:Button1Down(Vector2.new(0, 0), workspace.CurrentCamera.CFrame)
         task.wait(0.05)
         VirtualUser:Button1Up(Vector2.new(0, 0), workspace.CurrentCamera.CFrame)
     end)
-
-    if tool then
-        pcall(function() tool:Activate() end)
-    end
+    pcall(function() tool:Activate() end)
 end
-
 -- BONE MOB LIST: Vxeze tbl8
 local BONE_MOBS = {
     "Reborn Skeleton",
@@ -210,6 +230,45 @@ local BONE_MOBS = {
     "Living Zombie",
     "Posessed Mummy",
 }
+
+-- Banana Cat searches EnemySpawns when no matching Bone mob is alive,
+-- then travels to the spawn position with a vertical offset.
+local function FindBoneSpawnPoint()
+    local worldOrigin = workspace:FindFirstChild("_WorldOrigin")
+    local spawnFolder = worldOrigin and worldOrigin:FindFirstChild("EnemySpawns")
+    if not spawnFolder then return nil end
+
+    local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+    local best, bestDistance = nil, math.huge
+    for _, spawnPart in ipairs(spawnFolder:GetChildren()) do
+        if spawnPart:IsA("BasePart") then
+            local displayName = spawnPart:GetAttribute("DisplayName") or spawnPart.Name
+            for _, mobName in ipairs(BONE_MOBS) do
+                if string.find(displayName, mobName, 1, true) then
+                    local distance = hrp and (spawnPart.Position - hrp.Position).Magnitude or 0
+                    if distance < bestDistance then
+                        best, bestDistance = spawnPart, distance
+                    end
+                    break
+                end
+            end
+        end
+    end
+    return best
+end
+
+local function BananaSizeMob(mob)
+    if not mob or not mob.Parent then return end
+    local root = mob:FindFirstChild("HumanoidRootPart")
+    local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+    if not root or not hrp or (hrp.Position - root.Position).Magnitude > 50 then return end
+
+    for _, part in ipairs(mob:GetDescendants()) do
+        if (part:IsA("Part") or part:IsA("MeshPart")) and part.CanCollide then
+            part.CanCollide = false
+        end
+    end
+end
 
 -- STATE
 local farmRunning = false
@@ -307,6 +366,8 @@ end
 local function farmBonesLoop()
     local lastQuestAttempt = 0
     local lastAttack = 0
+    local lastSizeUpdate = 0
+    local lastSpawnTravel = 0
 
     while farmRunning and farmMode == "Farm Bones" do
         task.wait(0.12)
@@ -315,13 +376,12 @@ local function farmBonesLoop()
             local char = lp.Character
             local hum = char and char:FindFirstChildOfClass("Humanoid")
             local hrp = char and char:FindFirstChild("HumanoidRootPart")
-
             if not hum or hum.Health <= 0 or not hrp then
                 FarmStatus:Set("Status: Waiting for character...")
                 return
             end
 
-            -- Collect DinoBone only when neither raid timer is active.
+            -- Keep the existing DinoBone pickup behavior.
             local droppedBone = DetectBone()
             if droppedBone and not IsRaidTimerVisible() then
                 local targetCF
@@ -330,27 +390,38 @@ local function farmBonesLoop()
                 elseif droppedBone:IsA("Model") then
                     targetCF = droppedBone:GetPivot()
                 end
-
                 if targetCF then
-                    ToTarget(targetCF)
+                    if (hrp.Position - targetCF.Position).Magnitude > 6 then
+                        ToTarget(targetCF)
+                    end
                     FarmStatus:Set("Status: Collecting DinoBone drop 🦴")
                     return
                 end
             end
 
-            -- Accept HauntedQuest2 periodically when no quest is active.
+            -- Banana Cat quest handling: travel to HauntedQuest2 NPC, then accept it.
             if not HasQuest() then
-                if os.clock() - lastQuestAttempt >= 3 then
+                if os.clock() - lastQuestAttempt >= 2 then
                     lastQuestAttempt = os.clock()
                     AcceptHauntedQuest()
-                    FarmStatus:Set("Status: Requesting Haunted Quest...")
                 end
+                FarmStatus:Set("Status: Going to Haunted Quest...")
+                return
             end
 
-            -- Find the nearest living mob from Vxeze's Bone mob list.
+            -- Banana Cat DetectMob: select the nearest living mob from the Bone list.
             local mob = FindNearestMob(BONE_MOBS)
             if not mob then
-                FarmStatus:Set("Status: Searching Bone mobs...")
+                if os.clock() - lastSpawnTravel >= 2 then
+                    lastSpawnTravel = os.clock()
+                    local spawnPart = FindBoneSpawnPoint()
+                    if spawnPart then
+                        ToTarget(spawnPart.CFrame * CFrame.new(0, 60, 0))
+                        FarmStatus:Set("Status: Searching Bone spawn → " .. spawnPart.Name)
+                    else
+                        FarmStatus:Set("Status: Searching Bone mobs...")
+                    end
+                end
                 return
             end
 
@@ -358,17 +429,27 @@ local function farmBonesLoop()
             local mobRoot = mob:FindFirstChild("HumanoidRootPart") or mob.PrimaryPart
             if not mobHum or mobHum.Health <= 0 or not mobRoot then return end
 
-            local distance = (hrp.Position - mobRoot.Position).Magnitude
-            if distance > 9 then
-                ToTarget(mobRoot.CFrame * CFrame.new(0, 2, -4))
-            else
-                if os.clock() - lastAttack >= 0.18 then
-                    lastAttack = os.clock()
-                    AttackTarget(mob)
-                end
+            -- Banana Cat sizepart behavior: disable mob collisions while nearby.
+            if os.clock() - lastSizeUpdate >= 2 then
+                lastSizeUpdate = os.clock()
+                BananaSizeMob(mob)
             end
 
-            FarmStatus:Set("Status: Farming Bones → " .. mob.Name)
+            -- Banana Cat positions the player above the target (Y +20).
+            -- Its Blox Fruit branch uses the opposite side (X -7).
+            local category = (SelectedWeapon and SelectedWeapon:Get()) or "Melee"
+            local sideOffset = category == "Blox Fruit" and -7 or 7
+            local farmCFrame = mobRoot.CFrame * CFrame.new(sideOffset, 20, 0)
+            local distance = (hrp.Position - farmCFrame.Position).Magnitude
+
+            if distance > 8 then
+                ToTarget(farmCFrame)
+            elseif os.clock() - lastAttack >= 0.75 then
+                lastAttack = os.clock()
+                AttackTarget(mob)
+            end
+
+            FarmStatus:Set("Status: Banana Bone Farm → " .. mob.Name)
         end)
 
         if not ok then
@@ -479,9 +560,6 @@ end)
 local SettingsSection = SettingsTab:CreateSection("General")
 
 -- Banana Cat / BNN CombatFramework Super Fast Attack.
-local SuperFastAttackEnabled = false
-local CombatFrameworkData = nil
-
 pcall(function()
     local playerScripts = lp:WaitForChild("PlayerScripts")
     local combatModule = require(playerScripts:WaitForChild("CombatFramework"))
@@ -493,7 +571,7 @@ pcall(function()
     end
 end)
 
-local function SuperFastAttackOnce()
+SuperFastAttackOnce = function()
     if not SuperFastAttackEnabled then return end
 
     local controller = CombatFrameworkData and CombatFrameworkData.activeController
@@ -550,8 +628,8 @@ task.spawn(function()
 end)
 
 SettingsSection:CreateParagraph({
-    Title = "PhongdzHub v1.3",
-    Content = "Added BNN-style farm weapon selection and Banana Cat Super Fast Attack.",
+    Title = "PhongdzHub v1.4",
+    Content = "Farm Bones now follows Banana Cat quest, mob selection, spawn travel, above-target positioning and collision handling.",
 })
 
 SettingsSection:CreateDivider()
@@ -575,7 +653,7 @@ SettingsSection:CreateButton({
 task.delay(0.8, function()
     Window:Notify({
         Title = "PhongdzHub",
-        Content = "Loaded! Farm modes, weapon selection and Super Fast Attack are ready.",
+        Content = "Loaded! Banana-style Farm Bones, weapon selection and Super Fast Attack are ready.",
         Duration = 4,
     })
 end)
