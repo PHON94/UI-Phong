@@ -200,6 +200,31 @@ end
 -- BNN: sizepart — tắt CanCollide mob khi trong 50 studs
 -- port từ bnn line 6288
 -- =====================================================
+-- =====================================================
+-- BNN: PathClickM1 — cache RemoteFunction của tool (bnn line 6114-6129)
+-- Dùng để gọi attack remote trực tiếp thay vì VirtualUser
+-- =====================================================
+local PathClickM1 = {}
+
+local function RegisterToolRemote(char)
+    char.ChildAdded:Connect(function(child)
+        if child:IsA("Tool") then
+            task.wait(0.5)
+            local rf = child:FindFirstChild("RemoteFunction")
+            if rf then
+                PathClickM1[child.Name] = rf
+            end
+        end
+    end)
+end
+
+if lp.Character then RegisterToolRemote(lp.Character) end
+lp.CharacterAdded:Connect(RegisterToolRemote)
+
+-- =====================================================
+-- BNN: sizepart — tắt CanCollide mob khi trong 50 studs
+-- port thẳng từ bnn line 6288-6301
+-- =====================================================
 local function SizePart(mob)
     if not mob or not mob.Parent then return end
     local mobHrp = mob:FindFirstChild("HumanoidRootPart")
@@ -219,19 +244,57 @@ local function SizePart(mob)
 end
 
 -- =====================================================
--- BNN: ClickM1 — VirtualUser attack tại target
--- port từ bnn line 6138 + AttackFunction pattern
+-- BNN: FlyOnHead + Stability — giữ nhân vật ổn định trên đầu mob
+-- port từ bnn line 8220-8224 + toTarget stability:
+--   AssemblyLinearVelocity  = zero  → không bị văng
+--   AssemblyAngularVelocity = zero  → không bị xoay
+--   noclip = true           → xuyên mob
+-- Melee/Sword: CFrame.new(7, 20, 0)
+-- Blox Fruit:  CFrame.new(-7, 20, 0)
 -- =====================================================
-local autoClickEnabled = false
-local autoClickThread  = nil
+local function FlyOnHead(mob)
+    local mobHrp = mob and mob:FindFirstChild("HumanoidRootPart")
+    if not mobHrp then return end
 
-local function ClickM1(target)
-    if not target or not target.Parent then return end
+    local char = lp.Character
+    local hrp  = char and char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return end
 
-    local hum     = target:FindFirstChildOfClass("Humanoid")
-    local mobHrp  = target:FindFirstChild("HumanoidRootPart")
-    local char    = lp.Character
-    local hrp     = char and char:FindFirstChild("HumanoidRootPart")
+    local weapon = SelectedWeapon and SelectedWeapon:Get() or "Melee"
+    local offset = weapon == "Blox Fruit"
+        and CFrame.new(-7, 20, 0)
+        or  CFrame.new(7, 20, 0)
+
+    local targetCF = mobHrp.CFrame * offset
+
+    -- Snap CFrame (bnn toTarget noclip pattern line 5537-5538)
+    getgenv().noclip = true
+    hrp.CFrame = targetCF
+
+    -- Zero velocity để không bị văng/rớt (bnn line 5538-5539)
+    pcall(function()
+        hrp.AssemblyLinearVelocity  = Vector3.zero
+        hrp.AssemblyAngularVelocity = Vector3.zero
+    end)
+end
+
+-- =====================================================
+-- BNN: ClickM1 — attack remote + AOE hitbox
+-- port từ bnn line 6138-6148
+-- Range check 70 studs (bnn line 6136)
+-- Stun guard (bnn line 6034)
+-- Weapon: Melee/Sword → attackMelee via RemoteFunction
+--         Blox Fruit  → UseFruitM1 via LeftClickRemote
+-- =====================================================
+
+
+local function ClickM1(mob)
+    if not mob or not mob.Parent then return end
+
+    local hum    = mob:FindFirstChildOfClass("Humanoid")
+    local mobHrp = mob:FindFirstChild("HumanoidRootPart")
+    local char   = lp.Character
+    local hrp    = char and char:FindFirstChild("HumanoidRootPart")
 
     if not hum or hum.Health <= 0 or not mobHrp or not hrp then return end
 
@@ -240,45 +303,50 @@ local function ClickM1(target)
     if stun and stun.Value ~= 0 then return end
 
     -- Range check 70 studs (bnn line 6136)
-    if (hrp.Position - mobHrp.Position).Magnitude > 70 then return end
+    if (hrp.Position - mobHrp.Position).Magnitude >= 70 then return end
 
-    -- Equip weapon trước khi click (bnn UsedualFlock = equiptool)
+    -- Equip weapon trước
     EquipSelectedWeapon()
 
-    pcall(function()
-        VirtualUser:CaptureController()
-        VirtualUser:Button1Down(Vector2.new(0, 0), workspace.CurrentCamera.CFrame)
-        task.wait(0.05)
-        VirtualUser:Button1Up(Vector2.new(0, 0), workspace.CurrentCamera.CFrame)
-    end)
-
-    -- firetouchinterest handle → mobHrp (bnn line 8260)
-    local tool   = lp.Character and lp.Character:FindFirstChildOfClass("Tool")
-    local handle = tool and tool:FindFirstChild("Handle")
-    if handle then
-        pcall(function()
-            firetouchinterest(handle, mobHrp, 0)
-            firetouchinterest(handle, mobHrp, 1)
-        end)
-    end
-end
-
--- =====================================================
--- BNN: FlyOnHead — bay lên đầu mob để attack
--- pattern từ bnn line 7598-7603, 8220-8224
--- Melee/Sword: CFrame.new(7, 20, 0)
--- Blox Fruit:  CFrame.new(-7, 20, 0)
--- =====================================================
-local function FlyOnHead(mob)
-    local mobHrp = mob and mob:FindFirstChild("HumanoidRootPart")
-    if not mobHrp then return end
-
     local weapon = SelectedWeapon and SelectedWeapon:Get() or "Melee"
-    local offset = weapon == "Blox Fruit"
-        and CFrame.new(-7, 20, 0)
-        or  CFrame.new(7, 20, 0)
+    local tool   = char:FindFirstChildOfClass("Tool")
 
-    ToTarget(mobHrp.CFrame * offset, true)
+    if weapon == "Blox Fruit" and tool then
+        -- Blox Fruit: dùng LeftClickRemote hoặc RemoteFunction TAP (bnn line 6083-6104)
+        pcall(function()
+            local aimDir    = (mobHrp.Position - hrp.Position).Unit
+            local lcrRemote = tool:FindFirstChild("LeftClickRemote")
+            local rfRemote  = tool:FindFirstChild("RemoteFunction")
+            local reRemote  = tool:FindFirstChild("RemoteEvent")
+
+            if lcrRemote then
+                lcrRemote:FireServer(aimDir, 1)
+            elseif rfRemote then
+                if reRemote then reRemote:FireServer(mobHrp.Position) end
+                rfRemote:InvokeServer("TAP")
+            end
+        end)
+    else
+        -- Melee/Sword: VirtualUser click là main (compatible mọi executor)
+        -- + firetouchinterest handle → mobHrp để đảm bảo hit register
+        pcall(function()
+            VirtualUser:CaptureController()
+            VirtualUser:Button1Down(Vector2.new(0, 0), workspace.CurrentCamera.CFrame)
+            task.wait(0.05)
+            VirtualUser:Button1Up(Vector2.new(0, 0), workspace.CurrentCamera.CFrame)
+        end)
+
+        -- firetouchinterest: đảm bảo hitbox register (bnn line 8260-8265)
+        if tool then
+            local handle = tool:FindFirstChild("Handle")
+            if handle then
+                pcall(function()
+                    firetouchinterest(handle, mobHrp, 0)
+                    firetouchinterest(handle, mobHrp, 1)
+                end)
+            end
+        end
+    end
 end
 
 -- BONE MOB LIST: Vxeze tbl8
@@ -381,15 +449,77 @@ local function farmLevelLoop()
 end
 
 -- =====================================================
--- FARM BONES LOOP — port từ bnn line 8213-8225
--- Pattern: sizepart → FlyOnHead → ClickM1
--- repeat until mob chết, loop lại tìm mob mới
+-- BNN toTarget port (bnn line 5562-5611)
+-- Nếu gần < 150 studs → snap CFrame thẳng + zero velocity
+-- Nếu xa → tween tiến dần về đích mỗi frame
+-- FloatForce giữ nv lơ lửng không rơi
+-- =====================================================
+local function BnnToTarget(targetCF, forceSnap)
+    if typeof(targetCF) ~= "CFrame" then return end
+    local char = lp.Character
+    if not char then return end
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hrp or not hum then return end
+
+    -- Unsit nếu đang ngồi (bnn line 5575-5589)
+    if hum.Sit then
+        hum.Jump = true
+        task.wait(0.1)
+        hrp.CFrame = hrp.CFrame * CFrame.new(0, 10, 0)
+        return
+    end
+
+    -- FloatForce: giữ nv lơ lửng không rơi (bnn line 5438-5443)
+    if not hrp:FindFirstChild("FloatForce") then
+        local bv     = Instance.new("BodyVelocity")
+        bv.Name      = "FloatForce"
+        bv.Velocity  = Vector3.zero
+        bv.MaxForce  = Vector3.new(100000, 100000, 100000)
+        bv.P         = 10000
+        bv.Parent    = hrp
+    end
+
+    local dist = (targetCF.Position - hrp.Position).Magnitude
+
+    -- Snap nếu gần hoặc forceSnap (bnn line 5607-5611)
+    if dist < 150 or forceSnap then
+        getgenv().noclip = true
+        hrp.CFrame = targetCF
+        hrp.AssemblyLinearVelocity  = Vector3.zero
+        hrp.AssemblyAngularVelocity = Vector3.zero
+        return
+    end
+
+    -- Tween tiến dần (bnn line 5533-5538)
+    local dir = (targetCF.Position - hrp.Position).Unit
+    getgenv().noclip = true
+    hrp.CFrame = CFrame.new(hrp.Position + dir * math.min(60, dist))
+    hrp.AssemblyLinearVelocity  = Vector3.zero
+    hrp.AssemblyAngularVelocity = Vector3.zero
+end
+
+-- =====================================================
+-- FARM BONES LOOP — port nguyên xi từ bnn line 7718-7735
+-- Flow:
+--   1. Accept HauntedQuest2 nếu chưa có quest
+--      → bay đến NPC nếu còn xa (bnn QuestBoneAndkatakuri line 7215)
+--   2. Tìm mob gần nhất (DetectMob pattern)
+--      → không có mob: bay đến spawn area (bnn line 7703-7716)
+--   3. Có mob → repeat:
+--        sizepart(mob)
+--        ClickM1(mob)
+--        toTarget(mob.HumanoidRootPart.CFrame * CFrame.new(7, 20, 0))
+--      until mob chết (bnn line 7735)
 -- =====================================================
 local function farmBonesLoop()
-    local lastQuestAttempt = 0
+    local BONE_QUEST   = "HauntedQuest2"
+    local BONE_QUEST_N = 2
+    -- Spawn area Haunted Castle (bnn line 4976 Skull position)
+    local SPAWN_CF     = CFrame.new(-2956.24, 123.4, -9981.07)
 
     while farmRunning and farmMode == "Farm Bones" do
-        task.wait(0.05)
+        task.wait()
 
         local ok = pcall(function()
             local char = lp.Character
@@ -402,50 +532,80 @@ local function farmBonesLoop()
                 return
             end
 
-            -- STEP 1: Accept HauntedQuest2 khi không có quest
-            if not HasQuest() and os.clock() - lastQuestAttempt >= 3 then
-                lastQuestAttempt = os.clock()
-                AcceptHauntedQuest()
-                FarmStatus:Set("Status: Accepting Haunted Quest...")
+            -- STEP 1: Accept HauntedQuest2 (bnn line 7580-7586)
+            if not HasQuest() then
+                -- Tìm NPC quest
+                local npcHrp = nil
+                for _, obj in ipairs(workspace:GetDescendants()) do
+                    if obj.Name == "Draculaura" or obj.Name == "HauntedCastleQuestGiver" then
+                        local h = obj:FindFirstChild("HumanoidRootPart")
+                        if h then npcHrp = h break end
+                    end
+                end
+
+                if npcHrp then
+                    local distNPC = (hrp.Position - npcHrp.Position).Magnitude
+                    if distNPC > 8 then
+                        -- Bay đến NPC (bnn QuestBoneAndkatakuri line 7215)
+                        BnnToTarget(npcHrp.CFrame * CFrame.new(0, 4, 2), true)
+                        FarmStatus:Set("Status: Flying to Quest NPC...")
+                    else
+                        CommF:InvokeServer("StartQuest", BONE_QUEST, BONE_QUEST_N)
+                        FarmStatus:Set("Status: Accepted HauntedQuest2 ✅")
+                        task.wait(0.5)
+                    end
+                else
+                    -- Invoke thẳng nếu không tìm thấy NPC
+                    pcall(function()
+                        CommF:InvokeServer("StartQuest", BONE_QUEST, BONE_QUEST_N)
+                    end)
+                    FarmStatus:Set("Status: Quest invoke...")
+                    task.wait(0.5)
+                end
                 return
             end
 
-            -- STEP 3: Tìm mob xương gần nhất (vxeze tbl8)
+            -- STEP 2: Tìm mob gần nhất
             local mob = FindNearestMob(BONE_MOBS)
+
             if not mob then
-                FarmStatus:Set("Status: Searching bone mobs...")
+                -- Không có mob → bay đến spawn area (bnn line 7708)
+                BnnToTarget(SPAWN_CF * CFrame.new(0, 60, 0))
+                FarmStatus:Set("Status: Flying to spawn area...")
                 task.wait(0.5)
                 return
             end
 
-            local mobHum  = mob:FindFirstChildOfClass("Humanoid")
-            local mobHrp  = mob:FindFirstChild("HumanoidRootPart")
+            local mobHum = mob:FindFirstChildOfClass("Humanoid")
+            local mobHrp = mob:FindFirstChild("HumanoidRootPart")
             if not mobHum or not mobHrp or mobHum.Health <= 0 then return end
 
             FarmStatus:Set("Status: Farming → " .. mob.Name)
 
-            -- STEP 4: repeat until mob chết — BNN core pattern line 8214-8225
-            -- sizepart → FlyOnHead → ClickM1
+            -- STEP 3: repeat until mob chết (bnn line 7719-7735)
             repeat
                 task.wait()
 
                 local c2   = lp.Character
                 local hum2 = c2 and c2:FindFirstChildOfClass("Humanoid")
-                if not hum2 or hum2.Health <= 0 then break end
+                local hrp2 = c2 and c2:FindFirstChild("HumanoidRootPart")
+                if not hum2 or hum2.Health <= 0 or not hrp2 then break end
 
-                -- sizepart: tắt collision mob (bnn line 6288)
+                -- sizepart: tắt collision mob (bnn line 7721)
                 SizePart(mob)
 
-                -- FlyOnHead: bay lên đầu mob (bnn line 8220-8224)
-                FlyOnHead(mob)
-
-                -- ClickM1: attack (bnn line 8219)
+                -- ClickM1: attack mob (bnn line 7724)
                 ClickM1(mob)
 
-                -- Auto Click M1 bổ sung nếu enabled
-                if autoClickEnabled then
-                    ClickM1(mob)
-                end
+                -- toTarget lên đầu mob (bnn line 7729-7733)
+                -- Melee/Sword: CFrame.new(7, 20, 0)
+                -- Blox Fruit:  CFrame.new(-7, YPosFruit, 0)
+                local weapon = SelectedWeapon and SelectedWeapon:Get() or "Melee"
+                local offset = weapon == "Blox Fruit"
+                    and CFrame.new(-7, getgenv().YPosFruit or 20, 0)
+                    or  CFrame.new(7, 20, 0)
+
+                BnnToTarget(mobHrp.CFrame * offset)
 
             until not farmRunning
                 or farmMode ~= "Farm Bones"
@@ -556,89 +716,7 @@ task.spawn(function()
     end
 end)
 
--- =====================================================
--- SETTING FARM TAB — Auto Click M1
--- port từ bnn ClickM1 pattern (line 6138)
--- =====================================================
-local ClickSection = SettingFarmTab:CreateSection("Auto Click M1")
 
-local ClickStatusLabel = ClickSection:CreateLabel({
-    Name = "Click M1: OFF",
-})
-
-ClickSection:CreateToggle({
-    Name    = "Auto Click M1",
-    Default = false,
-    Callback = function(enabled)
-        autoClickEnabled = enabled
-
-        if enabled then
-            -- Loop riêng để click khi không farm
-            if autoClickThread then
-                pcall(task.cancel, autoClickThread)
-                autoClickThread = nil
-            end
-
-            autoClickThread = task.spawn(function()
-                while autoClickEnabled do
-                    task.wait(getgenv().ClickM1Interval or 0.08)
-                    pcall(function()
-                        local mob = FindNearestMob(BONE_MOBS)
-                        if mob then
-                            SizePart(mob)
-                            FlyOnHead(mob)
-                            ClickM1(mob)
-                        end
-                    end)
-                end
-            end)
-
-            ClickStatusLabel:Set("Click M1: 🟢 ON")
-            Window:Notify({
-                Title   = "PhongdzHub",
-                Content = "Auto Click M1 ON 👊",
-                Duration = 2,
-            })
-        else
-            autoClickEnabled = false
-            if autoClickThread then
-                pcall(task.cancel, autoClickThread)
-                autoClickThread = nil
-            end
-            ClickStatusLabel:Set("Click M1: OFF")
-            Window:Notify({
-                Title   = "PhongdzHub",
-                Content = "Auto Click M1 OFF",
-                Duration = 2,
-            })
-        end
-    end,
-})
-
-ClickSection:CreateSlider({
-    Name    = "Click Interval (ms)",
-    Min     = 50,
-    Max     = 300,
-    Default = 80,
-    Callback = function(v)
-        getgenv().ClickM1Interval = v / 1000
-        ClickStatusLabel:Set(string.format(
-            "Click M1: %s | %.0fms",
-            autoClickEnabled and "🟢 ON" or "⚫ OFF",
-            v
-        ))
-    end,
-})
-
-ClickSection:CreateSlider({
-    Name    = "Click Range (studs)",
-    Min     = 10,
-    Max     = 70,
-    Default = 70,
-    Callback = function(v)
-        getgenv().ClickM1Range = v
-    end,
-})
 
 
 
