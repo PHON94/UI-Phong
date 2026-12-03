@@ -402,20 +402,7 @@ local function farmBonesLoop()
                 return
             end
 
-            -- STEP 1: Collect DinoBone drop trước khi farm
-            -- guard: không collect khi raid đang chạy (vxeze line 30416)
-            local droppedBone = DetectBone()
-            if droppedBone and not IsRaidTimerVisible() then
-                local cf = droppedBone:IsA("BasePart") and droppedBone.CFrame
-                    or droppedBone:IsA("Model") and droppedBone:GetPivot()
-                if cf then
-                    ToTarget(cf, true)
-                    FarmStatus:Set("Status: Collecting DinoBone 🦴")
-                    return
-                end
-            end
-
-            -- STEP 2: Accept HauntedQuest2 khi không có quest
+            -- STEP 1: Accept HauntedQuest2 khi không có quest
             if not HasQuest() and os.clock() - lastQuestAttempt >= 3 then
                 lastQuestAttempt = os.clock()
                 AcceptHauntedQuest()
