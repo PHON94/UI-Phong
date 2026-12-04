@@ -1,5 +1,5 @@
 --[[
-    PhongUI Aurora Crystal v1.8
+    PhongUI Aurora Crystal v1.9
     UI-only library for Roblox Studio experiences you own or are authorized to develop.
     v1.8: Enhances Aurora colors, animated glass reflections, glowing borders, and subtle sparkles.
           Preserves draggable window, minimized icon, and scrollable tab sidebar.
@@ -1517,6 +1517,63 @@ function PhongUI:CreateWindow(options)
                 return labelApi
             end
 
+            -- One-line status indicator with a public Set/Get API.
+            function api:CreateStatus(control)
+                control = control or {}
+                local statusValue = control.Default == true
+
+                local row = make("Frame", {
+                    Name = "Status_" .. tostring(control.Name or "Status"):gsub("%W", ""),
+                    BackgroundColor3 = theme.Surface2,
+                    BorderSizePixel = 0,
+                    Size = UDim2.new(1, 0, 0, 36),
+                    LayoutOrder = 1 + #section:GetChildren(),
+                }, section)
+                corner(row, 9)
+                applyGlass(row, theme, {
+                    BackgroundTransparency = 0.2,
+                    Tint = 0.05 * glassIntensity,
+                    StrokeTransparency = 0.76,
+                    Animated = glassAnimationEnabled,
+                    AnimateStroke = false,
+                    Speed = 12,
+                })
+
+                local nameLabel = textLabel(
+                    row,
+                    tostring(control.Name or "Status"),
+                    12,
+                    theme.Text,
+                    Enum.Font.GothamMedium
+                )
+                nameLabel.Position = UDim2.fromOffset(11, 0)
+                nameLabel.Size = UDim2.new(1, -105, 1, 0)
+
+                local valueLabel = textLabel(row, "", 11, theme.Muted, Enum.Font.GothamBold)
+                valueLabel.TextXAlignment = Enum.TextXAlignment.Right
+                valueLabel.Position = UDim2.new(1, -91, 0, 0)
+                valueLabel.Size = UDim2.fromOffset(80, 36)
+
+                local function setStatus(nextValue)
+                    statusValue = nextValue == true
+                    valueLabel.Text = statusValue and "✓ Có" or "✕ Không"
+                    valueLabel.TextColor3 = statusValue
+                        and Color3.fromRGB(92, 235, 155)
+                        or Color3.fromRGB(255, 112, 125)
+                end
+
+                local statusApi = {}
+                function statusApi:Set(nextValue)
+                    setStatus(nextValue)
+                end
+                function statusApi:Get()
+                    return statusValue
+                end
+
+                setStatus(statusValue)
+                return statusApi
+            end
+
             function api:CreateParagraph(control)
                 control = control or {}
                 local frame = make("Frame", {
@@ -1581,7 +1638,7 @@ function PhongUI:CreateWindow(options)
 end
 
 function PhongUI:GetVersion()
-    return "1.8-AuroraCrystal"
+    return "1.9-AuroraCrystal"
 end
 
 function PhongUI:GetThemes()
