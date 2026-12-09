@@ -1,5 +1,5 @@
 --[[
-    PhongUI Aurora Crystal v1.9
+    PhongUI Aurora Crystal v1.9.1
     UI-only library for Roblox Studio experiences you own or are authorized to develop.
     v1.8: Enhances Aurora colors, animated glass reflections, glowing borders, and subtle sparkles.
           Preserves draggable window, minimized icon, and scrollable tab sidebar.
@@ -616,16 +616,26 @@ function PhongUI:CreateWindow(options)
         task.defer(updateResponsiveLayout)
     end))
 
-    -- Drag both the full window and the minimized icon. Keep either one inside
-    -- the viewport, and distinguish an icon drag from a normal restore click.
+    -- Drag both the full window and the minimized icon. Input is observed globally
+    -- so title labels/other child GuiObjects cannot block the drag start.
     do
         local dragging = false
         local dragTarget = nil
         local dragStart = nil
         local dragCenter = nil
+        local dragInputType = nil
         local dragMoved = false
         local suppressMiniClick = false
         local DRAG_THRESHOLD = 5
+
+        local function pointInside(guiObject, point)
+            local position = guiObject.AbsolutePosition
+            local size = guiObject.AbsoluteSize
+            return point.X >= position.X
+                and point.X <= position.X + size.X
+                and point.Y >= position.Y
+                and point.Y <= position.Y + size.Y
+        end
 
         local function clampCenter(center, guiSize)
             local viewport = getViewportSize()
@@ -642,32 +652,47 @@ function PhongUI:CreateWindow(options)
         end
 
         local function beginDrag(input, target)
-            if input.UserInputType ~= Enum.UserInputType.MouseButton1
-                and input.UserInputType ~= Enum.UserInputType.Touch then
-                return
-            end
-
             dragging = true
             dragTarget = target
+            dragInputType = input.UserInputType
             dragStart = input.Position
+
             local object = target == "window" and root or miniIcon
             dragCenter = object.AbsolutePosition + (object.AbsoluteSize * 0.5)
             dragMoved = false
         end
 
-        trackConnection(topbar.InputBegan:Connect(function(input)
-            beginDrag(input, "window")
-        end))
+        -- Detect presses by screen position. Ignore the minimize/close buttons so
+        -- their normal click actions remain reliable.
+        trackConnection(UserInputService.InputBegan:Connect(function(input)
+            local inputType = input.UserInputType
+            if inputType ~= Enum.UserInputType.MouseButton1
+                and inputType ~= Enum.UserInputType.Touch then
+                return
+            end
 
-        trackConnection(miniIcon.InputBegan:Connect(function(input)
-            beginDrag(input, "icon")
+            local point = input.Position
+            if minimized and miniIcon.Visible and pointInside(miniIcon, point) then
+                beginDrag(input, "icon")
+                return
+            end
+
+            if not minimized and root.Visible and pointInside(topbar, point)
+                and not pointInside(minimize, point)
+                and not pointInside(close, point) then
+                beginDrag(input, "window")
+            end
         end))
 
         trackConnection(UserInputService.InputChanged:Connect(function(input)
-            if not dragging or (input.UserInputType ~= Enum.UserInputType.MouseMovement
-                and input.UserInputType ~= Enum.UserInputType.Touch) then
-                return
-            end
+            if not dragging then return end
+
+            local inputType = input.UserInputType
+            local isMouseMove = inputType == Enum.UserInputType.MouseMovement
+                and dragInputType == Enum.UserInputType.MouseButton1
+            local isTouchMove = inputType == Enum.UserInputType.Touch
+                and dragInputType == Enum.UserInputType.Touch
+            if not isMouseMove and not isTouchMove then return end
 
             local delta = input.Position - dragStart
             if delta.Magnitude >= DRAG_THRESHOLD then
@@ -693,18 +718,25 @@ function PhongUI:CreateWindow(options)
         end))
 
         trackConnection(UserInputService.InputEnded:Connect(function(input)
-            if input.UserInputType == Enum.UserInputType.MouseButton1
-                or input.UserInputType == Enum.UserInputType.Touch then
-                if dragging and dragTarget == "icon" and dragMoved then
+            local inputType = input.UserInputType
+            local matchingMouseEnd = inputType == Enum.UserInputType.MouseButton1
+                and dragInputType == Enum.UserInputType.MouseButton1
+            local matchingTouchEnd = inputType == Enum.UserInputType.Touch
+                and dragInputType == Enum.UserInputType.Touch
+
+            if dragging and (matchingMouseEnd or matchingTouchEnd) then
+                if dragTarget == "icon" and dragMoved then
                     suppressMiniClick = true
                     task.delay(0.25, function()
                         suppressMiniClick = false
                     end)
                 end
+
                 dragging = false
                 dragTarget = nil
                 dragStart = nil
                 dragCenter = nil
+                dragInputType = nil
                 dragMoved = false
             end
         end))
@@ -1638,7 +1670,7 @@ function PhongUI:CreateWindow(options)
 end
 
 function PhongUI:GetVersion()
-    return "1.9-AuroraCrystal"
+    return "1.9.1-AuroraCrystal"
 end
 
 function PhongUI:GetThemes()
