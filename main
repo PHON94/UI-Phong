@@ -81,12 +81,12 @@ local function FindNearestMob(nameList)
     return closest
 end
 
+-- bnn line 7576: quest đang active khi PlayerGui.Main.Quest.Visible
 local function HasQuest()
     local ok, result = pcall(function()
-        local data = lp:FindFirstChild("Data")
-        local questData = data and data:FindFirstChild("QuestData")
-        local questName = questData and questData:FindFirstChild("Name")
-        return questName and questName.Value ~= ""
+        local main = lp.PlayerGui:FindFirstChild("Main")
+        local questGui = main and main:FindFirstChild("Quest")
+        return questGui and questGui.Visible
     end)
     return ok and result == true
 end
@@ -705,8 +705,29 @@ AutoClickSection:CreateSlider({
     end,
 })
 
+-- =====================================================
+-- NOCLIP LOOP — đọc getgenv().noclip, tắt CanCollide nhân vật
+-- (trước đây chỉ set biến, không có loop nào đọc nên noclip không chạy)
+-- =====================================================
+game:GetService("RunService").Stepped:Connect(function()
+    if not getgenv().noclip then return end
+    local char = lp.Character
+    if not char then return end
+    for _, part in ipairs(char:GetDescendants()) do
+        if part:IsA("BasePart") and part.CanCollide then
+            part.CanCollide = false
+        end
+    end
+end)
+
 local function stopFarm()
     farmRunning = false
+    getgenv().noclip = false
+    pcall(function()
+        local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+        local float = hrp and hrp:FindFirstChild("FloatForce")
+        if float then float:Destroy() end
+    end)
     if activeTween then
         pcall(function() activeTween:Cancel() end)
         activeTween = nil
@@ -817,10 +838,24 @@ end
 --        toTarget(mob.HumanoidRootPart.CFrame * CFrame.new(7, 20, 0))
 --      until mob chết (bnn line 7735)
 -- =====================================================
+local StartFarm -- forward declare để farmBonesLoop tắt được toggle
+local autoQuestEnabled = false -- nút "Auto Quest": bật thì farm bones mới nhận nhiệm vụ
+
 local function farmBonesLoop()
     local BONE_QUEST   = "HauntedQuest2"
     local BONE_QUEST_N = 2
-    local SPAWN_CF     = CFrame.new(-2956.24, 123.4, -9981.07)
+
+    -- Tọa độ thật lấy từ bnn (bảng quest theo level, line 1612-1636):
+    -- NPC HauntedQuest2 (Demonic Soul / Posessed Mummy)
+    local QUEST_NPC_CF = CFrame.new(-9516.9931640625, 178.00651550293, 6078.4653320313)
+    -- CFrameMon của 4 mob xương (bnn line 1612-1636)
+    local BONE_SPAWNS = {
+        CFrame.new(-9712.03125,        204.69589233398, 6193.322265625),  -- Demonic Soul
+        CFrame.new(-9545.7763671875,    69.619895935059, 6339.5615234375), -- Posessed Mummy
+        CFrame.new(-8817.880859375,    191.16761779785, 6298.6557617188), -- Reborn Skeleton
+        CFrame.new(-10125.234375,      183.94705200195, 6242.013671875),  -- Living Zombie
+    }
+    local spawnIndex = 1
 
     -- =====================================================
     -- CHECK ĐẢO: Bones chỉ farm được ở Sea 3 (ThreeWorld)
@@ -848,8 +883,11 @@ local function farmBonesLoop()
         if not ok then
             FarmStatus:Set("Status: ❌ Travel failed: " .. tostring(err))
         end
-        -- Dừng loop vì game sẽ reload sau travel
+        -- Dừng loop vì game sẽ reload sau travel, tắt luôn toggle cho khớp UI
         farmRunning = false
+        task.defer(function()
+            if StartFarm then pcall(function() StartFarm:Set(false) end) end
+        end)
         return
     end
 
@@ -868,33 +906,16 @@ local function farmBonesLoop()
             end
 
             -- STEP 1: Accept HauntedQuest2 (bnn line 7580-7586)
-            if not HasQuest() then
-                -- Tìm NPC quest
-                local npcHrp = nil
-                for _, obj in ipairs(workspace:GetDescendants()) do
-                    if obj.Name == "Draculaura" or obj.Name == "HauntedCastleQuestGiver" then
-                        local h = obj:FindFirstChild("HumanoidRootPart")
-                        if h then npcHrp = h break end
-                    end
-                end
-
-                if npcHrp then
-                    local distNPC = (hrp.Position - npcHrp.Position).Magnitude
-                    if distNPC > 8 then
-                        -- Bay đến NPC (bnn QuestBoneAndkatakuri line 7215)
-                        BnnToTarget(npcHrp.CFrame * CFrame.new(0, 4, 2), true)
-                        FarmStatus:Set("Status: Flying to Quest NPC...")
-                    else
-                        CommF:InvokeServer("StartQuest", BONE_QUEST, BONE_QUEST_N)
-                        FarmStatus:Set("Status: Accepted HauntedQuest2 ✅")
-                        task.wait(0.5)
-                    end
+            -- Port QuestBoneAndkatakuri (bnn line 7193-7210):
+            -- còn xa NPC (> 8 studs) thì toTarget(NPC * (0,4,2)), tới nơi thì StartQuest
+            -- Chỉ nhận quest khi bật nút Auto Quest; tắt thì bỏ qua, chỉ đánh quái
+            if autoQuestEnabled and not HasQuest() then
+                if (QUEST_NPC_CF.Position - hrp.Position).Magnitude > 8 then
+                    BnnToTarget(QUEST_NPC_CF * CFrame.new(0, 4, 2), true)
+                    FarmStatus:Set("Status: Flying to Quest NPC...")
                 else
-                    -- Invoke thẳng nếu không tìm thấy NPC
-                    pcall(function()
-                        CommF:InvokeServer("StartQuest", BONE_QUEST, BONE_QUEST_N)
-                    end)
-                    FarmStatus:Set("Status: Quest invoke...")
+                    CommF:InvokeServer("StartQuest", BONE_QUEST, BONE_QUEST_N)
+                    FarmStatus:Set("Status: Accepted HauntedQuest2 ✅")
                     task.wait(0.5)
                 end
                 return
@@ -904,10 +925,16 @@ local function farmBonesLoop()
             local mob = FindNearestMob(BONE_MOBS)
 
             if not mob then
-                -- Không có mob → bay đến spawn area (bnn line 7708)
-                BnnToTarget(SPAWN_CF * CFrame.new(0, 60, 0))
-                FarmStatus:Set("Status: Flying to spawn area...")
-                task.wait(0.5)
+                -- Không có mob → bay lên spawn point Y+60 (bnn: toTarget(spawn * (0,60,0)))
+                -- tới trong 100 studs mà vẫn chưa thấy mob thì chuyển sang điểm kế (bnn: Magnitude <= 100)
+                local spawnCF = BONE_SPAWNS[spawnIndex]
+                if (spawnCF.Position - hrp.Position).Magnitude <= 100 then
+                    spawnIndex = spawnIndex % #BONE_SPAWNS + 1
+                    task.wait(0.25)
+                else
+                    BnnToTarget(spawnCF * CFrame.new(0, 60, 0))
+                end
+                FarmStatus:Set("Status: Searching bone mobs (spawn " .. spawnIndex .. "/" .. #BONE_SPAWNS .. ")...")
                 return
             end
 
@@ -951,7 +978,22 @@ local function farmBonesLoop()
     FarmStatus:Set("Status: Idle")
 end
 
-local StartFarm
+-- Nút Auto Quest nằm ngay trên Start Farm.
+-- Bật: farm bones sẽ bay tới NPC nhận HauntedQuest2 khi chưa có quest.
+-- Tắt: chỉ đánh quái, không nhận nhiệm vụ.
+FarmSection:CreateToggle({
+    Name = "Auto Quest (Bones)",
+    Default = false,
+    Callback = function(enabled)
+        autoQuestEnabled = enabled == true
+        Window:Notify({
+            Title = "PhongdzHub",
+            Content = autoQuestEnabled and "Auto Quest ON: sẽ nhận nhiệm vụ." or "Auto Quest OFF: chỉ đánh quái.",
+            Duration = 2,
+        })
+    end,
+})
+
 StartFarm = FarmSection:CreateToggle({
     Name = "Start Farm",
     Default = false,
