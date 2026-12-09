@@ -1,5 +1,5 @@
 --[[
-    PhongUI Aurora Crystal v1.9.1
+    PhongUI Aurora Crystal v1.9.2
     UI-only library for Roblox Studio experiences you own or are authorized to develop.
     v1.8: Enhances Aurora colors, animated glass reflections, glowing borders, and subtle sparkles.
           Preserves draggable window, minimized icon, and scrollable tab sidebar.
@@ -628,13 +628,20 @@ function PhongUI:CreateWindow(options)
         local suppressMiniClick = false
         local DRAG_THRESHOLD = 5
 
+        -- InputObject.Position is Vector3, while GuiObject coordinates are Vector2.
+        -- Convert explicitly before doing any position arithmetic.
+        local function toVector2(position)
+            return Vector2.new(position.X, position.Y)
+        end
+
         local function pointInside(guiObject, point)
+            local point2 = toVector2(point)
             local position = guiObject.AbsolutePosition
             local size = guiObject.AbsoluteSize
-            return point.X >= position.X
-                and point.X <= position.X + size.X
-                and point.Y >= position.Y
-                and point.Y <= position.Y + size.Y
+            return point2.X >= position.X
+                and point2.X <= position.X + size.X
+                and point2.Y >= position.Y
+                and point2.Y <= position.Y + size.Y
         end
 
         local function clampCenter(center, guiSize)
@@ -655,7 +662,7 @@ function PhongUI:CreateWindow(options)
             dragging = true
             dragTarget = target
             dragInputType = input.UserInputType
-            dragStart = input.Position
+            dragStart = toVector2(input.Position)
 
             local object = target == "window" and root or miniIcon
             dragCenter = object.AbsolutePosition + (object.AbsoluteSize * 0.5)
@@ -671,7 +678,7 @@ function PhongUI:CreateWindow(options)
                 return
             end
 
-            local point = input.Position
+            local point = toVector2(input.Position)
             if minimized and miniIcon.Visible and pointInside(miniIcon, point) then
                 beginDrag(input, "icon")
                 return
@@ -694,7 +701,8 @@ function PhongUI:CreateWindow(options)
                 and dragInputType == Enum.UserInputType.Touch
             if not isMouseMove and not isTouchMove then return end
 
-            local delta = input.Position - dragStart
+            local currentPosition = toVector2(input.Position)
+            local delta = currentPosition - dragStart
             if delta.Magnitude >= DRAG_THRESHOLD then
                 dragMoved = true
                 if dragTarget == "icon" then
@@ -1670,7 +1678,7 @@ function PhongUI:CreateWindow(options)
 end
 
 function PhongUI:GetVersion()
-    return "1.9.1-AuroraCrystal"
+    return "1.9.2-AuroraCrystal"
 end
 
 function PhongUI:GetThemes()
