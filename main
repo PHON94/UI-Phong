@@ -706,6 +706,231 @@ AutoClickSection:CreateSlider({
 })
 
 -- =====================================================
+-- BRING MOB — gom quái về 1 điểm (port từ bnn line 6407-6490 + file Bring_Mob_extract.lua)
+-- Cách bnn làm:
+--   1. Điểm tập trung = spawn part gần mob mục tiêu nhất (đổi mục tiêu thì chọn lại)
+--   2. Lọc mob CÙNG TÊN trong bán kính 200 (350 nếu Count > 2) quanh điểm tập trung
+--   3. Chỉ chạy khi mình cách mục tiêu <= 50 studs, không có người chơi khác trong
+--      300 studs, và gom được >= 2 con
+--   4. Đặt HRP của mob về điểm tập trung; sau 2.2s mà máu mob không đổi thì trả về
+--      WorldPivot + gắn "Ignored" để không gom lại
+-- Quyền điều khiển mob: bnn đặt SimulationRadius = 5000 mỗi RenderStepped.
+-- isnetworkowner2 của bnn thực chất chỉ là check "có người chơi khác trong 300 studs không".
+-- Bỏ qua: nhánh Cyborg đã biến hình (getcenter, bán kính 300 / tối đa 6 con).
+-- =====================================================
+local BringMobEnabled = false
+local BringMobCount   = 2
+local BringState      = { mob = nil, point = nil, cooling = false, resetQueued = false }
+
+local function CleanMobName(s)
+    if type(s) ~= "string" then return nil end
+    return (s:gsub(" %pLv%. %d+%p", "")) -- "Reborn Skeleton [Lv. 1975]" → "Reborn Skeleton"
+end
+
+-- TableMobSpawn của bnn (line 6338-6358): spawn part trong _WorldOrigin.EnemySpawns
+-- (+ part nil-instance nếu executor có getnilinstances). Cache 30s cho nhẹ.
+local spawnCache, spawnCacheAt = nil, 0
+local function GetSpawnParts()
+    if spawnCache and tick() - spawnCacheAt < 30 then return spawnCache end
+    local list = {}
+    pcall(function()
+        local origin = workspace:FindFirstChild("_WorldOrigin")
+        local spawns = origin and origin:FindFirstChild("EnemySpawns")
+        if spawns then
+            for _, p in ipairs(spawns:GetChildren()) do
+                if p:IsA("BasePart") then table.insert(list, p) end
+            end
+        end
+    end)
+    pcall(function()
+        if getnilinstances then
+            for _, p in ipairs(getnilinstances()) do
+                if p:IsA("BasePart") and p:GetAttribute("DisplayName") then
+                    table.insert(list, p)
+                end
+            end
+        end
+    end)
+    spawnCache, spawnCacheAt = list, tick()
+    return list
+end
+
+-- DetectPartMobBring(name, mob, true) của bnn: spawn part cùng tên, gần mob nhất
+local function DetectPartMobBring(mobName, mob)
+    local hrp = mob and mob:FindFirstChild("HumanoidRootPart")
+    if not hrp then return nil end
+    local want = CleanMobName(mobName) or mobName
+    local best, bestDist = nil, math.huge
+    for _, p in ipairs(GetSpawnParts()) do
+        if p.Parent and (CleanMobName(p.Name) == want
+            or CleanMobName(p:GetAttribute("DisplayName")) == want
+            or p.Name == mobName) then
+            local d = (hrp.Position - p.Position).Magnitude
+            if d < bestDist then best, bestDist = p, d end
+        end
+    end
+    return best
+end
+
+-- isnetworkowner2 của bnn (line 6407): false nếu có người chơi KHÁC trong 300 studs
+local function IsNetworkOwner2(part)
+    if not part then return false end
+    local chars = workspace:FindFirstChild("Characters")
+    if chars then
+        for _, c in ipairs(chars:GetChildren()) do
+            local h = c.Name ~= lp.Name and c:FindFirstChild("HumanoidRootPart")
+            if h and (h.Position - part.Position).Magnitude <= 300 then return false end
+        end
+    else
+        for _, pl in ipairs(Players:GetPlayers()) do
+            local ch = pl ~= lp and pl.Character
+            local h = ch and ch:FindFirstChild("HumanoidRootPart")
+            if h and (h.Position - part.Position).Magnitude <= 300 then return false end
+        end
+    end
+    return true
+end
+
+local function BringIsAlive(m)
+    local hum = m and m.Parent and m:FindFirstChildWhichIsA("Humanoid")
+    return hum ~= nil and m:FindFirstChild("HumanoidRootPart") ~= nil and hum.Health > 0
+end
+
+-- DeleteIgnoredMob của bnn: xoá cờ "Ignored" trên mọi mob
+local function DeleteIgnoredMob()
+    local enemies = workspace:FindFirstChild("Enemies")
+    if not enemies then return end
+    for _, m in ipairs(enemies:GetChildren()) do
+        if m:IsA("Model") then
+            local ig = m:FindFirstChild("Ignored")
+            if ig then ig:Destroy() end
+        end
+    end
+end
+
+local function BringMob(target)
+    if not BringMobEnabled then return end
+    if not target or not target.Parent then return end
+
+    local char  = lp.Character
+    local myHrp = char and char:FindFirstChild("HumanoidRootPart")
+    local tHrp  = target:FindFirstChild("HumanoidRootPart")
+    if not myHrp or not tHrp then return end
+
+    -- Đổi mục tiêu: chọn lại điểm tập trung, xoá cờ Ignored (bnn line 6422-6431)
+    -- (bnn sẽ lỗi nếu không tìm được spawn part; ở đây fallback gom quanh mob mục tiêu)
+    if BringState.mob ~= target then
+        BringState.mob = target
+        local part = DetectPartMobBring(target.Name, target)
+        BringState.point = part and part.CFrame or tHrp.CFrame
+        DeleteIgnoredMob()
+    end
+
+    -- Giãn nhịp: sau mỗi lượt gom, chờ ~0.1s mới gom tiếp (bnn DaBringMob, line 6432-6437)
+    if BringState.cooling then
+        if not BringState.resetQueued then
+            BringState.resetQueued = true
+            task.delay(0.1, function()
+                BringState.cooling, BringState.resetQueued = false, false
+            end)
+        end
+        return
+    end
+
+    local list = {}
+    if not target:FindFirstChild("Ignored") then table.insert(list, target) end
+
+    local count  = BringMobCount
+    local radius = count > 2 and 350 or 200
+    local point  = BringState.point
+    local enemies = workspace:FindFirstChild("Enemies")
+    if enemies then
+        for _, m in ipairs(enemies:GetChildren()) do
+            if m ~= target and m.Name == target.Name
+                and not m:FindFirstChild("Ignored")
+                and BringIsAlive(m)
+                and IsNetworkOwner2(m.HumanoidRootPart)
+                and (m.HumanoidRootPart.Position - point.Position).Magnitude <= radius
+                and #list < count then
+                table.insert(list, m)
+            end
+        end
+    end
+
+    -- Điều kiện chạy (bnn line 6459-6466)
+    if not (point
+        and (myHrp.Position - tHrp.Position).Magnitude <= 50
+        and IsNetworkOwner2(myHrp)
+        and #list >= 2) then
+        return
+    end
+
+    for _, m in ipairs(list) do
+        local mHrp = m:FindFirstChild("HumanoidRootPart")
+        local mHum = m:FindFirstChildOfClass("Humanoid")
+        if mHrp and mHum then
+            SizePart(m)
+            if not IsNetworkOwner2(mHrp) then
+                -- có người khác gần mob này → trả về, đánh dấu bỏ qua
+                mHrp.CFrame = m.WorldPivot
+                Instance.new("IntValue", m).Name = "Ignored"
+                task.wait(0.3)
+            else
+                mHrp.CFrame = point * CFrame.new(0, math.random(0, 2), math.random(0, 2))
+                task.spawn(function()
+                    local hp = mHum.Health
+                    task.wait(2.2)
+                    -- máu không đổi = không bị đánh trúng → trả về + Ignored (bnn line 6474-6484)
+                    if m.Parent and mHum.Health == hp and not m:FindFirstChild("Ignored") then
+                        mHrp.CFrame = m.WorldPivot
+                        Instance.new("IntValue", m).Name = "Ignored"
+                        task.wait(0.3)
+                    end
+                end)
+            end
+            BringState.cooling = true
+        end
+    end
+end
+
+-- SimulationRadius (bnn line 21622): cho client quyền điều khiển mob ở xa.
+-- Chỉ bật khi Bring Mob đang ON; executor không có sethiddenproperty thì bỏ qua.
+game:GetService("RunService").RenderStepped:Connect(function()
+    if BringMobEnabled and sethiddenproperty then
+        pcall(sethiddenproperty, lp, "SimulationRadius", 5000)
+    end
+end)
+
+local BringSection = SettingFarmTab:CreateSection("Bring Mob")
+
+BringSection:CreateToggle({
+    Name     = "Bring Mob",
+    Default  = false,
+    Callback = function(enabled)
+        BringMobEnabled = enabled == true
+        if not BringMobEnabled then
+            BringState.mob, BringState.point = nil, nil
+            pcall(DeleteIgnoredMob)
+        end
+        Window:Notify({
+            Title   = "PhongdzHub",
+            Content = BringMobEnabled and "Bring Mob ON" or "Bring Mob OFF",
+            Duration = 2,
+        })
+    end,
+})
+
+BringSection:CreateSlider({
+    Name     = "Bring Mob Count",
+    Min      = 2,
+    Max      = 6,
+    Default  = 2,
+    Callback = function(v)
+        BringMobCount = math.max(2, math.floor(v))
+    end,
+})
+
+-- =====================================================
 -- NOCLIP LOOP — đọc getgenv().noclip, tắt CanCollide nhân vật
 -- (trước đây chỉ set biến, không có loop nào đọc nên noclip không chạy)
 -- =====================================================
@@ -721,32 +946,41 @@ game:GetService("RunService").Stepped:Connect(function()
 end)
 
 -- =====================================================
--- BNN FLIGHT — port cơ chế bay thật của bnn
---   TweenManager → bnn line 4855-4940
---   FloatForce   → bnn line 5436-5444
---   mover (B)    → bnn line 5450-5560 (bay từng bước theo Heartbeat)
---   toTarget     → bnn line 5562-5830 (đường bay chung)
--- Bỏ qua: nhánh riêng theo map (Race V4, submarine, portal, Celestial Domain,
---         requestEntrance), TweenBypass, Teleport Y / Dodge. Các phần đó phụ thuộc
---         module nội bộ và setting của bnn.
+-- BAY — port từ Movement_core_extract.lua (file bay mới). Số dòng = dòng trong file gốc.
+--   TweenManager.CancelTweenOnly / CancelCurrent  (14585-14868)
+--   EnsureFloatForce + FloatForceCleanup          (15372-15385, 15391-15562)
+--   RouteConfig                                   (15565-15606)
+--   CharSpeedLimit                                (19236-19261)
+--   PlayToTargetTween (mover từng bước)           (19276-19665)
+--   toTarget                                      (19933-20288)
+-- Bỏ qua: định tuyến tránh vật cản (RouteConfig.Enabled = false trong file gốc),
+--   FastTween (risk), cổng/portal, Submerged Island, Celestial Domain, lối vào
+--   Temple of Time, Teleport Y, Dodge.
 -- =====================================================
 local CollectionService = game:GetService("CollectionService")
 local RunService        = game:GetService("RunService")
 local VirtualInput      = game:GetService("VirtualInputManager")
 
-getgenv().TweenSpeed = getgenv().TweenSpeed or 300 -- bnn: Settings["Speed Tween "] or 300
-
-local FLIGHT_STEP_MAX = 18  -- bnn: P — tối đa 18 studs mỗi Heartbeat
-local FLIGHT_CAP_MIN  = 120 -- bnn: e — tốc độ sàn khi bị server kéo lùi
-local FLIGHT_STALL    = 40  -- bnn: Y — lệch quá 40 studs coi là bị rubberband
-
-local Flight = {
-    co = nil, active = false, goal = nil, speed = 300,
-    lastTP = 0, lastCF = nil,
-    cap = 1000, nextRaise = 0, -- bnn: getgenv().CharSpeed
+-- RouteConfig (15565-15606)
+local ROUTE = {
+    StepMax                  = 18,  -- tối đa 18 studs mỗi Heartbeat
+    SpeedFloor               = 120, -- cap tốc độ không giảm dưới mức này
+    SnapDrift                = 40,  -- lệch > 40 studs coi là bị server kéo lại
+    ProgressRetargetDistance = 8,   -- đích dời >= 8 studs thì reset theo dõi tiến độ
+    FinalSettleTime          = 0.6, -- phải ở trong epsilon 0.6s mới kết thúc chuyến bay
 }
 
--- Tag "Teleporting" (bnn line 5002-5014): gắn khi đang bay, tự gỡ sau 1.5s không gọi lại
+-- File gốc ghi "cố định 190". Đổi bằng getgenv().TweenSpeed sau khi load;
+-- cao hơn thì dễ bị rubberband (đây là chỗ bản FastTween (risk) bị giật).
+getgenv().TweenSpeed = 190
+
+local Flight = {
+    co = nil, active = false, goal = nil, eps = 2.5,
+    lastTP = 0, lastCF = nil,
+    cap = 190, nextRaise = 0, -- getgenv().CharSpeed của bnn
+}
+
+-- Tag "Teleporting": gắn khi đang bay, tự gỡ sau 1.5s không gọi lại
 local teleTagOn, teleTagUntil = false, 0
 local function MarkTeleporting()
     teleTagUntil = tick() + 1.5
@@ -766,7 +1000,7 @@ task.spawn(function()
     end
 end)
 
--- FloatForce (bnn line 5436-5444)
+-- EnsureFloatForce (15372-15385)
 local function AddFloatForce(hrp)
     if hrp:FindFirstChild("FloatForce") then return end
     local bv     = Instance.new("BodyVelocity")
@@ -777,7 +1011,7 @@ local function AddFloatForce(hrp)
     bv.Parent    = hrp
 end
 
--- TweenManager.CancelTweenOnly (bnn line 4859)
+-- TweenManager.CancelTweenOnly: dừng chuyến bay, giữ nguyên FloatForce/collision
 local function CancelFlightOnly()
     local co = Flight.co
     Flight.co, Flight.active, Flight.goal = nil, false, nil
@@ -786,7 +1020,7 @@ local function CancelFlightOnly()
     end
 end
 
--- TweenManager.CancelCurrent (bnn line 4915-4939): dừng bay + trả CanCollide + xoá FloatForce
+-- TweenManager.CancelCurrent: dừng bay + trả CanCollide + PlatformStand + xoá FloatForce
 local function CancelFlight()
     CancelFlightOnly()
     pcall(function()
@@ -803,98 +1037,155 @@ local function CancelFlight()
     end)
 end
 
--- Mover B(Z, C, J, F) của bnn (line 5450-5560)
--- Mỗi Heartbeat đặt nhân vật tiến 1 bước <= min(speed*dt, 18) studs về phía đích,
--- zero velocity, bật noclip. Nếu server kéo lùi > 40 studs thì giảm cap tốc độ x0.7
--- (sàn 120) và đồng bộ lại vị trí thật; cap tự tăng lại x1.08 mỗi 1.5s.
-local function StartMover(part, goalCF, speed, eps)
+-- FloatForceCleanup (15391-15562): mỗi RenderStepped
+--   * thread bay đã chết mà vẫn còn đánh dấu → dọn
+--   * còn FloatForce nhưng không bay và không farm → trả nhân vật về bình thường
+RunService.RenderStepped:Connect(function()
+    pcall(function()
+        local char = lp.Character
+        local hrp  = char and char:FindFirstChild("HumanoidRootPart")
+        if not hrp then return end
+        if Flight.co and coroutine.status(Flight.co) == "dead" then
+            CancelFlight()
+            return
+        end
+        if hrp:FindFirstChild("FloatForce") and not Flight.active and not farmRunning then
+            CancelFlight()
+        end
+    end)
+end)
+
+-- CharSpeedLimit (19236-19261): kẹp cap tốc độ trong [SpeedFloor, TweenSpeed]
+local function CharSpeedLimit()
+    local ts = tonumber(getgenv().TweenSpeed) or 190
+    Flight.cap       = math.clamp(tonumber(Flight.cap) or ts, ROUTE.SpeedFloor, math.max(ts, ROUTE.SpeedFloor))
+    Flight.nextRaise = tonumber(Flight.nextRaise) or 0
+    return ts
+end
+
+-- PlayToTargetTween (19276-19665), nhánh không tránh vật cản (route 1 waypoint = đích).
+-- Mỗi Heartbeat đặt nhân vật tiến 1 bước <= min(tốc độ, cap) * dt (tối đa 18 studs).
+-- Đích đổi (mob di chuyển) thì cập nhật tại chỗ, không restart.
+local function PlayToTarget(part, goalCF, eps)
+    if not part or typeof(goalCF) ~= "CFrame" then return end
     local char = lp.Character
     local hum  = char and char:FindFirstChildOfClass("Humanoid")
-    if not part or part.Parent ~= char or not hum or hum.Health <= 0 then return end
+    if not char or part.Parent ~= char or not hum or hum.Health <= 0 then return end
 
-    -- bnn line 5463: cùng đích trong 1 giây thì không khởi động lại
-    if tick() - Flight.lastTP < 1 and goalCF == Flight.lastCF then return end
+    -- thread chết mà vẫn còn đánh dấu active → dọn (19292-19298)
+    if Flight.active and Flight.co and coroutine.status(Flight.co) == "dead" then
+        CancelFlightOnly()
+    end
 
-    speed = math.max(tonumber(speed) or 350, 1)
-    eps   = tonumber(eps) or 2.5
-    Flight.lastTP = tick()
-    Flight.lastCF = goalCF
+    -- cùng đích trong 1 giây → giữ nguyên chuyến bay (19299-19305)
+    if Flight.active and tick() - Flight.lastTP < 1 and goalCF == Flight.lastCF then return end
 
-    -- Đang bay: chỉ đổi đích, không restart. (Khác bnn một chút: bnn restart mỗi lần đích đổi,
-    -- ở đây giữ chuyến bay liên tục vì đích là con mob đang di chuyển.)
+    -- đang bay: đổi đích tại chỗ (19306-19328)
     if Flight.active and Flight.co then
         Flight.goal  = goalCF
-        Flight.speed = speed
+        Flight.eps   = tonumber(eps) or 2.5
+        Flight.lastTP, Flight.lastCF = tick(), goalCF
         return
     end
 
-    Flight.goal, Flight.speed, Flight.active = goalCF, speed, true
+    CancelFlightOnly()
+    Flight.eps = tonumber(eps) or 2.5
+    Flight.lastTP, Flight.lastCF = tick(), goalCF
+    Flight.goal, Flight.active = goalCF, true
 
     local co
     co = coroutine.create(function()
         local ok, err = pcall(function()
-            local u      = part.Position
-            local remain = (Flight.goal.Position - u).Magnitude
+            local u              = part.Position            -- vị trí kế hoạch (bnn: position)
+            local lastTarget     = Flight.goal
+            local waypoint       = lastTarget.Position
+            local planned        = (waypoint - u).Magnitude -- khoảng cách kế hoạch → waypoint
             local best, lastProgress, progressing = math.huge, tick(), true
-            local prevPos, prevDist
+            local progressTarget = waypoint
+            local prevDist, prevPos
+            local settleSince
 
             while Flight.co == co and Flight.active do
                 local c2 = lp.Character
                 local h2 = c2 and c2:FindFirstChildOfClass("Humanoid")
-                if c2 ~= char or part.Parent ~= c2 or not h2 or h2.Health <= 0
-                    or part.Anchored or remain <= eps then
+                if c2 ~= char or part.Parent ~= c2 or not h2 or h2.Health <= 0 or part.Anchored then
                     break
                 end
 
                 local dt = RunService.Heartbeat:Wait()
                 if Flight.co ~= co or not Flight.active or part.Parent ~= char then break end
 
-                local goalPos = Flight.goal.Position
-                local cur     = part.Position
-                local dist    = (goalPos - cur).Magnitude
-                local spd     = Flight.speed
+                local tweenSpeed = CharSpeedLimit()
+                local actual     = part.Position
 
-                -- theo dõi tiến độ (bnn: z, U, h)
+                -- Đích đổi: cập nhật waypoint; dời >= 8 studs thì reset theo dõi tiến độ (19408-19420)
+                if Flight.goal ~= lastTarget then
+                    local newPos = Flight.goal.Position
+                    if (newPos - lastTarget.Position).Magnitude > 0.5 then settleSince = nil end
+                    if (newPos - progressTarget).Magnitude >= ROUTE.ProgressRetargetDistance then
+                        best, lastProgress = math.huge, tick()
+                        progressTarget = newPos
+                        prevDist, progressing = nil, true
+                    end
+                    lastTarget, waypoint = Flight.goal, newPos
+                    planned = (waypoint - u).Magnitude
+                end
+
+                -- Kế hoạch đã chạm waypoint: phải ở trong epsilon 0.6s mới kết thúc (19424-19447)
+                if planned <= Flight.eps then
+                    if (lastTarget.Position - actual).Magnitude <= Flight.eps then
+                        settleSince = settleSince or tick()
+                        if tick() - settleSince >= ROUTE.FinalSettleTime then break end
+                    else
+                        -- vị trí thật chưa tới (bị kéo lại) → đồng bộ lại theo vị trí thật
+                        u, settleSince = actual, nil
+                    end
+                end
+
+                local dist = (waypoint - actual).Magnitude -- khoảng cách thật tới waypoint
+
+                -- theo dõi tiến độ: 2.5s không tiến thêm 5 studs thì tắt kiểm tra rubberband
                 if dist < best - 5 then
                     best, lastProgress = dist, tick()
                 elseif tick() - lastProgress > 2.5 then
                     progressing = false
                 end
 
-                -- chống rubberband (bnn line 5509-5516)
-                if progressing and prevPos and prevDist and dist > prevDist + FLIGHT_STALL then
-                    Flight.cap       = math.max(Flight.cap * 0.7, FLIGHT_CAP_MIN)
+                -- rubberband (19600-19620): đang xa ra > 40 studs so với lần trước → giảm cap x0.7
+                if progressing and prevPos and prevDist and dist > prevDist + ROUTE.SnapDrift then
+                    Flight.cap       = math.max(Flight.cap * 0.7, ROUTE.SpeedFloor)
                     Flight.nextRaise = tick() + 3
-                    u = cur
-                elseif progressing and prevPos and (cur - prevPos).Magnitude > FLIGHT_STALL then
-                    u = cur
+                    u = actual
+                elseif progressing and prevPos and (actual - prevPos).Magnitude > ROUTE.SnapDrift then
+                    u = actual
                 end
 
-                local vec  = goalPos - u
+                -- bước tiến (19625-19650)
+                local vec  = waypoint - u
                 local left = vec.Magnitude
-                local step = math.min(math.min(spd, Flight.cap) * dt, FLIGHT_STEP_MAX)
+                local step = math.min(math.min(tweenSpeed, Flight.cap) * dt, ROUTE.StepMax)
                 if left > step and tick() >= Flight.nextRaise then
-                    Flight.cap       = math.min(Flight.cap * 1.08, spd)
+                    Flight.cap       = math.min(Flight.cap * 1.08, tweenSpeed)
                     Flight.nextRaise = tick() + 1.5
                 end
                 if left <= step or left <= 0.05 then
-                    u = goalPos
+                    u = waypoint
                 else
                     u = u + vec / left * step
                 end
-                remain = (goalPos - u).Magnitude
+                planned = (waypoint - u).Magnitude
 
                 MarkTeleporting()
                 getgenv().noclip = true
                 part.CFrame = CFrame.new(u)
                 part.AssemblyLinearVelocity  = Vector3.zero
                 part.AssemblyAngularVelocity = Vector3.zero
-                prevPos, prevDist = u, dist
+                prevDist, prevPos = dist, u
             end
 
-            -- bnn line 5547: tới nơi thì đặt đúng CFrame đích (có hướng xoay)
+            -- Tới nơi thì đặt đúng CFrame đích (có hướng xoay) (19655-19660)
             if Flight.co == co and Flight.active and part.Parent == lp.Character
-                and (Flight.goal.Position - part.Position).Magnitude <= eps then
+                and (Flight.goal.Position - part.Position).Magnitude <= Flight.eps then
                 part.CFrame = Flight.goal
                 part.AssemblyLinearVelocity  = Vector3.zero
                 part.AssemblyAngularVelocity = Vector3.zero
@@ -912,9 +1203,9 @@ local function StartMover(part, goalCF, speed, eps)
     end
 end
 
--- toTarget(P, e) của bnn — đường bay chung (line 5562-5830)
--- precise = true  → chỉ snap khi cách <= 8 studs, xa hơn thì bay từng bước
--- precise = false → snap luôn nếu cách < 150 studs, xa hơn thì bay từng bước
+-- toTarget (19933-20288)
+-- precise = true  → chỉ snap khi cách < 8 studs, xa hơn thì bay từng bước
+-- precise = false → snap luôn nếu cách < 50 studs, xa hơn thì bay từng bước
 local function BnnToTarget(P, precise)
     if typeof(P) ~= "CFrame" then return end
     local char = lp.Character
@@ -922,7 +1213,7 @@ local function BnnToTarget(P, precise)
     local hum  = char and char:FindFirstChildOfClass("Humanoid")
     if not hrp or not hum then return end
 
-    -- Đang ngồi: nhảy ra khỏi ghế (bnn line 5575-5589)
+    -- Đang ngồi: nhảy ra khỏi ghế (19945-19962)
     if hum.Sit then
         CancelFlight()
         task.wait(0.1)
@@ -944,26 +1235,25 @@ local function BnnToTarget(P, precise)
     AddFloatForce(hrp)
     getgenv().noclip = true
 
-    -- Gần đích thì snap thẳng (bnn line 5607-5611)
-    if (P.Position - hrp.Position).Magnitude < (precise and 8 or 150) then
+    -- Gần đích thì snap thẳng (file gốc: ngưỡng 50, hoặc 8 khi precise)
+    if (P.Position - hrp.Position).Magnitude < (precise and 8 or 50) then
         CancelFlightOnly()
         MarkTeleporting()
         hrp.CFrame = P
         return
     end
 
-    -- bnn line 5818: dưới mặt nước nông thì nâng lên 20
+    -- dưới mặt nước nông thì nâng lên 20
     if hrp.Position.Y < -60 and hrp.Position.Y > -100 then
         hrp.CFrame = hrp.CFrame * CFrame.new(0, 20, 0)
     end
 
-    -- bnn line 5825-5829
     if (P.Position - hrp.Position).Magnitude < 3 then
         CancelFlightOnly()
         hrp.CFrame = P
         return
     end
-    StartMover(hrp, P, getgenv().TweenSpeed or 300)
+    PlayToTarget(hrp, P, nil)
 end
 
 local function stopFarm()
@@ -1146,6 +1436,10 @@ local function farmBonesLoop()
 
                 -- sizepart: tắt collision mob (bnn line 7721)
                 SizePart(mob)
+
+                -- BringMob: gom quái cùng tên về điểm tập trung (bnn line 7722).
+                -- Bọc pcall để lỗi ở đây không làm mất lượt đánh.
+                pcall(BringMob, mob)
 
                 -- ClickM1: attack mob (bnn line 7724)
                 ClickM1(mob)
