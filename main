@@ -720,14 +720,256 @@ game:GetService("RunService").Stepped:Connect(function()
     end
 end)
 
+-- =====================================================
+-- BNN FLIGHT — port cơ chế bay thật của bnn
+--   TweenManager → bnn line 4855-4940
+--   FloatForce   → bnn line 5436-5444
+--   mover (B)    → bnn line 5450-5560 (bay từng bước theo Heartbeat)
+--   toTarget     → bnn line 5562-5830 (đường bay chung)
+-- Bỏ qua: nhánh riêng theo map (Race V4, submarine, portal, Celestial Domain,
+--         requestEntrance), TweenBypass, Teleport Y / Dodge. Các phần đó phụ thuộc
+--         module nội bộ và setting của bnn.
+-- =====================================================
+local CollectionService = game:GetService("CollectionService")
+local RunService        = game:GetService("RunService")
+local VirtualInput      = game:GetService("VirtualInputManager")
+
+getgenv().TweenSpeed = getgenv().TweenSpeed or 300 -- bnn: Settings["Speed Tween "] or 300
+
+local FLIGHT_STEP_MAX = 18  -- bnn: P — tối đa 18 studs mỗi Heartbeat
+local FLIGHT_CAP_MIN  = 120 -- bnn: e — tốc độ sàn khi bị server kéo lùi
+local FLIGHT_STALL    = 40  -- bnn: Y — lệch quá 40 studs coi là bị rubberband
+
+local Flight = {
+    co = nil, active = false, goal = nil, speed = 300,
+    lastTP = 0, lastCF = nil,
+    cap = 1000, nextRaise = 0, -- bnn: getgenv().CharSpeed
+}
+
+-- Tag "Teleporting" (bnn line 5002-5014): gắn khi đang bay, tự gỡ sau 1.5s không gọi lại
+local teleTagOn, teleTagUntil = false, 0
+local function MarkTeleporting()
+    teleTagUntil = tick() + 1.5
+    pcall(function()
+        if not CollectionService:HasTag(lp, "Teleporting") then
+            CollectionService:AddTag(lp, "Teleporting")
+            teleTagOn = true
+        end
+    end)
+end
+task.spawn(function()
+    while task.wait(0.1) do
+        if teleTagOn and tick() >= teleTagUntil then
+            pcall(function() CollectionService:RemoveTag(lp, "Teleporting") end)
+            teleTagOn = false
+        end
+    end
+end)
+
+-- FloatForce (bnn line 5436-5444)
+local function AddFloatForce(hrp)
+    if hrp:FindFirstChild("FloatForce") then return end
+    local bv     = Instance.new("BodyVelocity")
+    bv.Name      = "FloatForce"
+    bv.Velocity  = Vector3.zero
+    bv.MaxForce  = Vector3.new(100000, 100000, 100000)
+    bv.P         = 10000
+    bv.Parent    = hrp
+end
+
+-- TweenManager.CancelTweenOnly (bnn line 4859)
+local function CancelFlightOnly()
+    local co = Flight.co
+    Flight.co, Flight.active, Flight.goal = nil, false, nil
+    if co and coroutine.status(co) == "suspended" then
+        pcall(coroutine.close, co)
+    end
+end
+
+-- TweenManager.CancelCurrent (bnn line 4915-4939): dừng bay + trả CanCollide + xoá FloatForce
+local function CancelFlight()
+    CancelFlightOnly()
+    pcall(function()
+        local char = lp.Character
+        if not char then return end
+        for _, p in ipairs(char:GetDescendants()) do
+            if p:IsA("BasePart") then p.CanCollide = true end
+        end
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if hum then hum.PlatformStand = false end
+        local hrp = char:FindFirstChild("HumanoidRootPart")
+        local ff  = hrp and hrp:FindFirstChild("FloatForce")
+        if ff then ff:Destroy() end
+    end)
+end
+
+-- Mover B(Z, C, J, F) của bnn (line 5450-5560)
+-- Mỗi Heartbeat đặt nhân vật tiến 1 bước <= min(speed*dt, 18) studs về phía đích,
+-- zero velocity, bật noclip. Nếu server kéo lùi > 40 studs thì giảm cap tốc độ x0.7
+-- (sàn 120) và đồng bộ lại vị trí thật; cap tự tăng lại x1.08 mỗi 1.5s.
+local function StartMover(part, goalCF, speed, eps)
+    local char = lp.Character
+    local hum  = char and char:FindFirstChildOfClass("Humanoid")
+    if not part or part.Parent ~= char or not hum or hum.Health <= 0 then return end
+
+    -- bnn line 5463: cùng đích trong 1 giây thì không khởi động lại
+    if tick() - Flight.lastTP < 1 and goalCF == Flight.lastCF then return end
+
+    speed = math.max(tonumber(speed) or 350, 1)
+    eps   = tonumber(eps) or 2.5
+    Flight.lastTP = tick()
+    Flight.lastCF = goalCF
+
+    -- Đang bay: chỉ đổi đích, không restart. (Khác bnn một chút: bnn restart mỗi lần đích đổi,
+    -- ở đây giữ chuyến bay liên tục vì đích là con mob đang di chuyển.)
+    if Flight.active and Flight.co then
+        Flight.goal  = goalCF
+        Flight.speed = speed
+        return
+    end
+
+    Flight.goal, Flight.speed, Flight.active = goalCF, speed, true
+
+    local co
+    co = coroutine.create(function()
+        local ok, err = pcall(function()
+            local u      = part.Position
+            local remain = (Flight.goal.Position - u).Magnitude
+            local best, lastProgress, progressing = math.huge, tick(), true
+            local prevPos, prevDist
+
+            while Flight.co == co and Flight.active do
+                local c2 = lp.Character
+                local h2 = c2 and c2:FindFirstChildOfClass("Humanoid")
+                if c2 ~= char or part.Parent ~= c2 or not h2 or h2.Health <= 0
+                    or part.Anchored or remain <= eps then
+                    break
+                end
+
+                local dt = RunService.Heartbeat:Wait()
+                if Flight.co ~= co or not Flight.active or part.Parent ~= char then break end
+
+                local goalPos = Flight.goal.Position
+                local cur     = part.Position
+                local dist    = (goalPos - cur).Magnitude
+                local spd     = Flight.speed
+
+                -- theo dõi tiến độ (bnn: z, U, h)
+                if dist < best - 5 then
+                    best, lastProgress = dist, tick()
+                elseif tick() - lastProgress > 2.5 then
+                    progressing = false
+                end
+
+                -- chống rubberband (bnn line 5509-5516)
+                if progressing and prevPos and prevDist and dist > prevDist + FLIGHT_STALL then
+                    Flight.cap       = math.max(Flight.cap * 0.7, FLIGHT_CAP_MIN)
+                    Flight.nextRaise = tick() + 3
+                    u = cur
+                elseif progressing and prevPos and (cur - prevPos).Magnitude > FLIGHT_STALL then
+                    u = cur
+                end
+
+                local vec  = goalPos - u
+                local left = vec.Magnitude
+                local step = math.min(math.min(spd, Flight.cap) * dt, FLIGHT_STEP_MAX)
+                if left > step and tick() >= Flight.nextRaise then
+                    Flight.cap       = math.min(Flight.cap * 1.08, spd)
+                    Flight.nextRaise = tick() + 1.5
+                end
+                if left <= step or left <= 0.05 then
+                    u = goalPos
+                else
+                    u = u + vec / left * step
+                end
+                remain = (goalPos - u).Magnitude
+
+                MarkTeleporting()
+                getgenv().noclip = true
+                part.CFrame = CFrame.new(u)
+                part.AssemblyLinearVelocity  = Vector3.zero
+                part.AssemblyAngularVelocity = Vector3.zero
+                prevPos, prevDist = u, dist
+            end
+
+            -- bnn line 5547: tới nơi thì đặt đúng CFrame đích (có hướng xoay)
+            if Flight.co == co and Flight.active and part.Parent == lp.Character
+                and (Flight.goal.Position - part.Position).Magnitude <= eps then
+                part.CFrame = Flight.goal
+                part.AssemblyLinearVelocity  = Vector3.zero
+                part.AssemblyAngularVelocity = Vector3.zero
+            end
+        end)
+        if not ok then warn("[Flight] " .. tostring(err)) end
+        if Flight.co == co then Flight.co, Flight.active, Flight.goal = nil, false, nil end
+    end)
+
+    Flight.co = co
+    local started, err = coroutine.resume(co)
+    if not started then
+        warn("[Flight] " .. tostring(err))
+        CancelFlightOnly()
+    end
+end
+
+-- toTarget(P, e) của bnn — đường bay chung (line 5562-5830)
+-- precise = true  → chỉ snap khi cách <= 8 studs, xa hơn thì bay từng bước
+-- precise = false → snap luôn nếu cách < 150 studs, xa hơn thì bay từng bước
+local function BnnToTarget(P, precise)
+    if typeof(P) ~= "CFrame" then return end
+    local char = lp.Character
+    local hrp  = char and char:FindFirstChild("HumanoidRootPart")
+    local hum  = char and char:FindFirstChildOfClass("Humanoid")
+    if not hrp or not hum then return end
+
+    -- Đang ngồi: nhảy ra khỏi ghế (bnn line 5575-5589)
+    if hum.Sit then
+        CancelFlight()
+        task.wait(0.1)
+        getgenv().noclip = false
+        pcall(function()
+            VirtualInput:SendKeyEvent(true,  Enum.KeyCode.Space, false, game)
+            task.wait()
+            VirtualInput:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
+        end)
+        task.wait(0.1)
+        local fx = hrp:FindFirstChild("EffectsSY")
+        if fx then fx:Destroy() end
+        hum.Jump = true
+        task.wait(0.1)
+        hrp.CFrame = hrp.CFrame * CFrame.new(0, 10, 0)
+        return
+    end
+
+    AddFloatForce(hrp)
+    getgenv().noclip = true
+
+    -- Gần đích thì snap thẳng (bnn line 5607-5611)
+    if (P.Position - hrp.Position).Magnitude < (precise and 8 or 150) then
+        CancelFlightOnly()
+        MarkTeleporting()
+        hrp.CFrame = P
+        return
+    end
+
+    -- bnn line 5818: dưới mặt nước nông thì nâng lên 20
+    if hrp.Position.Y < -60 and hrp.Position.Y > -100 then
+        hrp.CFrame = hrp.CFrame * CFrame.new(0, 20, 0)
+    end
+
+    -- bnn line 5825-5829
+    if (P.Position - hrp.Position).Magnitude < 3 then
+        CancelFlightOnly()
+        hrp.CFrame = P
+        return
+    end
+    StartMover(hrp, P, getgenv().TweenSpeed or 300)
+end
+
 local function stopFarm()
     farmRunning = false
     getgenv().noclip = false
-    pcall(function()
-        local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
-        local float = hrp and hrp:FindFirstChild("FloatForce")
-        if float then float:Destroy() end
-    end)
+    CancelFlight() -- bnn TweenManager.CancelCurrent: dừng bay, trả CanCollide, xoá FloatForce
     if activeTween then
         pcall(function() activeTween:Cancel() end)
         activeTween = nil
@@ -772,57 +1014,6 @@ local function farmLevelLoop()
 
         if not ok then task.wait(0.5) end
     end
-end
-
--- =====================================================
--- BNN toTarget port (bnn line 5562-5611)
--- Nếu gần < 150 studs → snap CFrame thẳng + zero velocity
--- Nếu xa → tween tiến dần về đích mỗi frame
--- FloatForce giữ nv lơ lửng không rơi
--- =====================================================
-local function BnnToTarget(targetCF, forceSnap)
-    if typeof(targetCF) ~= "CFrame" then return end
-    local char = lp.Character
-    if not char then return end
-    local hrp = char:FindFirstChild("HumanoidRootPart")
-    local hum = char:FindFirstChildOfClass("Humanoid")
-    if not hrp or not hum then return end
-
-    -- Unsit nếu đang ngồi (bnn line 5575-5589)
-    if hum.Sit then
-        hum.Jump = true
-        task.wait(0.1)
-        hrp.CFrame = hrp.CFrame * CFrame.new(0, 10, 0)
-        return
-    end
-
-    -- FloatForce: giữ nv lơ lửng không rơi (bnn line 5438-5443)
-    if not hrp:FindFirstChild("FloatForce") then
-        local bv     = Instance.new("BodyVelocity")
-        bv.Name      = "FloatForce"
-        bv.Velocity  = Vector3.zero
-        bv.MaxForce  = Vector3.new(100000, 100000, 100000)
-        bv.P         = 10000
-        bv.Parent    = hrp
-    end
-
-    local dist = (targetCF.Position - hrp.Position).Magnitude
-
-    -- Snap nếu gần hoặc forceSnap (bnn line 5607-5611)
-    if dist < 150 or forceSnap then
-        getgenv().noclip = true
-        hrp.CFrame = targetCF
-        hrp.AssemblyLinearVelocity  = Vector3.zero
-        hrp.AssemblyAngularVelocity = Vector3.zero
-        return
-    end
-
-    -- Tween tiến dần (bnn line 5533-5538)
-    local dir = (targetCF.Position - hrp.Position).Unit
-    getgenv().noclip = true
-    hrp.CFrame = CFrame.new(hrp.Position + dir * math.min(60, dist))
-    hrp.AssemblyLinearVelocity  = Vector3.zero
-    hrp.AssemblyAngularVelocity = Vector3.zero
 end
 
 -- =====================================================
