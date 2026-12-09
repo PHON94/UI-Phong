@@ -1,5 +1,5 @@
 --[[
-    PhongUI Aurora Crystal v1.9.2
+    PhongUI Aurora Crystal v1.9.3
     UI-only library for Roblox Studio experiences you own or are authorized to develop.
     v1.8: Enhances Aurora colors, animated glass reflections, glowing borders, and subtle sparkles.
           Preserves draggable window, minimized icon, and scrollable tab sidebar.
@@ -26,6 +26,7 @@ local PhongUI = {}
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
 
 local LocalPlayer = Players.LocalPlayer
 
@@ -616,32 +617,42 @@ function PhongUI:CreateWindow(options)
         task.defer(updateResponsiveLayout)
     end))
 
-    -- Drag both the full window and the minimized icon. Input is observed globally
-    -- so title labels/other child GuiObjects cannot block the drag start.
+    -- Drag both the full window and the minimized icon. Movement is applied once
+    -- per rendered frame while dragging, rather than once per input event. This
+    -- keeps the menu aligned with the pointer without creating idle frame work.
+    local cancelDrag = function() end
     do
         local dragging = false
         local dragTarget = nil
-        local dragStart = nil
-        local dragCenter = nil
+        local dragStartPointer = nil
+        local dragStartCenter = nil
+        local dragPointer = nil
         local dragInputType = nil
         local dragMoved = false
         local suppressMiniClick = false
-        local DRAG_THRESHOLD = 5
+        local suppressClickToken = 0
+        local dragRenderConnection = nil
+        local DRAG_THRESHOLD = 4
 
-        -- InputObject.Position is Vector3, while GuiObject coordinates are Vector2.
-        -- Convert explicitly before doing any position arithmetic.
         local function toVector2(position)
             return Vector2.new(position.X, position.Y)
         end
 
+        local function getPointerPosition(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1
+                or input.UserInputType == Enum.UserInputType.MouseMovement then
+                return UserInputService:GetMouseLocation()
+            end
+            return toVector2(input.Position)
+        end
+
         local function pointInside(guiObject, point)
-            local point2 = toVector2(point)
             local position = guiObject.AbsolutePosition
             local size = guiObject.AbsoluteSize
-            return point2.X >= position.X
-                and point2.X <= position.X + size.X
-                and point2.Y >= position.Y
-                and point2.Y <= position.Y + size.Y
+            return point.X >= position.X
+                and point.X <= position.X + size.X
+                and point.Y >= position.Y
+                and point.Y <= position.Y + size.Y
         end
 
         local function clampCenter(center, guiSize)
@@ -658,27 +669,100 @@ function PhongUI:CreateWindow(options)
             )
         end
 
+        local function stopDrag()
+            dragging = false
+            dragTarget = nil
+            dragStartPointer = nil
+            dragStartCenter = nil
+            dragPointer = nil
+            dragInputType = nil
+            dragMoved = false
+
+            if dragRenderConnection then
+                dragRenderConnection:Disconnect()
+                dragRenderConnection = nil
+            end
+        end
+
+        cancelDrag = stopDrag
+
+        local function updateDrag()
+            if not dragging then return end
+
+            if window.Destroyed or not screen.Parent then
+                stopDrag()
+                return
+            end
+
+            local object = dragTarget == "window" and root or miniIcon
+            if not object.Parent or not object.Visible then
+                stopDrag()
+                return
+            end
+
+            local currentPointer
+            if dragInputType == Enum.UserInputType.MouseButton1 then
+                currentPointer = UserInputService:GetMouseLocation()
+            else
+                currentPointer = dragPointer
+            end
+            if not currentPointer then return end
+
+            local delta = currentPointer - dragStartPointer
+            if not dragMoved then
+                if delta.Magnitude < DRAG_THRESHOLD then return end
+                dragMoved = true
+                if dragTarget == "icon" then
+                    suppressMiniClick = true
+                end
+            end
+
+            local targetCenter = clampCenter(
+                dragStartCenter + delta,
+                object.AbsoluteSize
+            )
+
+            if dragTarget == "window" then
+                local viewport = getViewportSize()
+                root.Position = UDim2.new(
+                    0.5, targetCenter.X - (viewport.X * 0.5),
+                    0.5, targetCenter.Y - (viewport.Y * 0.5)
+                )
+            else
+                miniIcon.Position = UDim2.fromOffset(targetCenter.X, targetCenter.Y)
+            end
+        end
+
         local function beginDrag(input, target)
+            if dragging then return end
+
             dragging = true
             dragTarget = target
             dragInputType = input.UserInputType
-            dragStart = toVector2(input.Position)
+            dragStartPointer = getPointerPosition(input)
+            dragPointer = dragStartPointer
 
             local object = target == "window" and root or miniIcon
-            dragCenter = object.AbsolutePosition + (object.AbsoluteSize * 0.5)
+            dragStartCenter = object.AbsolutePosition + (object.AbsoluteSize * 0.5)
             dragMoved = false
+
+            if dragRenderConnection then
+                dragRenderConnection:Disconnect()
+            end
+            dragRenderConnection = RunService.RenderStepped:Connect(updateDrag)
         end
 
-        -- Detect presses by screen position. Ignore the minimize/close buttons so
-        -- their normal click actions remain reliable.
+        -- Detect presses by screen position. Title text and other topbar children
+        -- remain draggable; the minimize and close buttons keep their click actions.
         trackConnection(UserInputService.InputBegan:Connect(function(input)
             local inputType = input.UserInputType
             if inputType ~= Enum.UserInputType.MouseButton1
                 and inputType ~= Enum.UserInputType.Touch then
                 return
             end
+            if dragging then return end
 
-            local point = toVector2(input.Position)
+            local point = getPointerPosition(input)
             if minimized and miniIcon.Visible and pointInside(miniIcon, point) then
                 beginDrag(input, "icon")
                 return
@@ -691,37 +775,11 @@ function PhongUI:CreateWindow(options)
             end
         end))
 
-        trackConnection(UserInputService.InputChanged:Connect(function(input)
-            if not dragging then return end
-
-            local inputType = input.UserInputType
-            local isMouseMove = inputType == Enum.UserInputType.MouseMovement
-                and dragInputType == Enum.UserInputType.MouseButton1
-            local isTouchMove = inputType == Enum.UserInputType.Touch
-                and dragInputType == Enum.UserInputType.Touch
-            if not isMouseMove and not isTouchMove then return end
-
-            local currentPosition = toVector2(input.Position)
-            local delta = currentPosition - dragStart
-            if delta.Magnitude >= DRAG_THRESHOLD then
-                dragMoved = true
-                if dragTarget == "icon" then
-                    suppressMiniClick = true
-                end
-            end
-            if not dragMoved then return end
-
-            local object = dragTarget == "window" and root or miniIcon
-            local targetCenter = clampCenter(dragCenter + delta, object.AbsoluteSize)
-
-            if dragTarget == "window" then
-                local viewport = getViewportSize()
-                root.Position = UDim2.new(
-                    0.5, targetCenter.X - (viewport.X * 0.5),
-                    0.5, targetCenter.Y - (viewport.Y * 0.5)
-                )
-            else
-                miniIcon.Position = UDim2.fromOffset(targetCenter.X, targetCenter.Y)
+        -- Touch InputObjects carry the latest finger position. Mouse position is
+        -- sampled on RenderStepped for consistent frame-paced movement.
+        trackConnection(UserInputService.TouchMoved:Connect(function(input)
+            if dragging and dragInputType == Enum.UserInputType.Touch then
+                dragPointer = toVector2(input.Position)
             end
         end))
 
@@ -733,25 +791,32 @@ function PhongUI:CreateWindow(options)
                 and dragInputType == Enum.UserInputType.Touch
 
             if dragging and (matchingMouseEnd or matchingTouchEnd) then
-                if dragTarget == "icon" and dragMoved then
+                local movedMiniIcon = dragTarget == "icon" and dragMoved
+                stopDrag()
+
+                if movedMiniIcon then
                     suppressMiniClick = true
-                    task.delay(0.25, function()
-                        suppressMiniClick = false
+                    suppressClickToken = suppressClickToken + 1
+                    local token = suppressClickToken
+                    task.delay(0.3, function()
+                        if suppressClickToken == token then
+                            suppressMiniClick = false
+                        end
                     end)
                 end
-
-                dragging = false
-                dragTarget = nil
-                dragStart = nil
-                dragCenter = nil
-                dragInputType = nil
-                dragMoved = false
             end
+        end))
+
+        trackConnection(UserInputService.WindowFocusReleased:Connect(function()
+            stopDrag()
+            suppressMiniClick = false
+            suppressClickToken = suppressClickToken + 1
         end))
 
         trackConnection(miniIcon.MouseButton1Click:Connect(function()
             if suppressMiniClick then
                 suppressMiniClick = false
+                suppressClickToken = suppressClickToken + 1
                 return
             end
             window:SetMinimized(false)
@@ -761,6 +826,7 @@ function PhongUI:CreateWindow(options)
         shouldMinimize = shouldMinimize == true
         if window.Destroyed or minimized == shouldMinimize then return end
 
+        cancelDrag()
         minimized = shouldMinimize
         if minimized then
             -- Place the restore icon where the menu currently is before shrinking away.
@@ -812,6 +878,7 @@ function PhongUI:CreateWindow(options)
     function window:Destroy()
         if self.Destroyed then return end
         self.Destroyed = true
+        cancelDrag()
 
         for _, connection in ipairs(self.Connections) do
             if connection and connection.Connected then
@@ -1678,7 +1745,7 @@ function PhongUI:CreateWindow(options)
 end
 
 function PhongUI:GetVersion()
-    return "1.9.2-AuroraCrystal"
+    return "1.9.3-AuroraCrystal"
 end
 
 function PhongUI:GetThemes()
