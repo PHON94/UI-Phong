@@ -11,8 +11,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-
-    OpeningAnimation  = true, -- Bật hiệu ứng mở menu
 })
 
 -- SERVICES
@@ -83,14 +81,40 @@ local function FindNearestMob(nameList)
     return closest
 end
 
--- bnn line 7576: quest đang active khi PlayerGui.Main.Quest.Visible
+-- Trạng thái quest, port từ bnn (line 7002-7010):
+--   DontQuest()        = require(ReplicatedStorage.GuideModule).Data.QuestData ~= nil
+--   GetNameDoubleQuest = khoá đầu tiên của Data.QuestData.Task (tên mob của quest đang chạy)
+-- Không dùng Quest.Visible làm căn cứ chính vì GUI cập nhật chậm hơn dữ liệu quest.
+local GuideModule = nil
+pcall(function()
+    GuideModule = require(game:GetService("ReplicatedStorage"):WaitForChild("GuideModule", 10))
+end)
+
 local function HasQuest()
+    if GuideModule then
+        local ok, active = pcall(function()
+            local data = GuideModule.Data
+            return data ~= nil and data.QuestData ~= nil
+        end)
+        if ok then return active == true end
+    end
+    -- GuideModule không đọc được: dùng GUI quest
     local ok, result = pcall(function()
         local main = lp.PlayerGui:FindFirstChild("Main")
         local questGui = main and main:FindFirstChild("Quest")
         return questGui and questGui.Visible
     end)
     return ok and result == true
+end
+
+-- Tên mob của quest đang chạy, nil nếu không có quest
+local function ActiveQuestMob()
+    if not GuideModule then return nil end
+    local ok, name = pcall(function()
+        local qd = GuideModule.Data and GuideModule.Data.QuestData
+        return qd and qd.Task and next(qd.Task)
+    end)
+    return ok and name or nil
 end
 
 local function BoneCount()
@@ -1412,7 +1436,6 @@ local autoQuestEnabled = false -- nút "Auto Quest": bật thì farm bones mới
 
 local function farmBonesLoop()
     local BONE_QUEST   = "HauntedQuest2"
-    local BONE_QUEST_N = 2
 
     -- Tọa độ thật lấy từ bnn (bảng quest theo level, line 1612-1636):
     -- NPC HauntedQuest2 (Demonic Soul / Posessed Mummy)
@@ -1425,6 +1448,28 @@ local function farmBonesLoop()
         CFrame.new(-10125.234375,      183.94705200195, 6242.013671875),  -- Living Zombie
     }
     local spawnIndex = 1
+
+    -- Điểm spawn riêng cho từng loại mob (khi chỉ đánh mob của quest thì bay đúng chỗ)
+    local SPAWN_BY_MOB = {
+        ["Demonic Soul"]    = BONE_SPAWNS[1],
+        ["Posessed Mummy"]  = BONE_SPAWNS[2],
+        ["Reborn Skeleton"] = BONE_SPAWNS[3],
+        ["Living Zombie"]   = BONE_SPAWNS[4],
+    }
+
+    -- Trạng thái nhận quest (bnn LevelFarmController: NextQuestRequestAt / PendingMob / PendingUntil)
+    local questState = { nextRequestAt = 0, pendingMob = nil, pendingUntil = 0, nextAbandonAt = 0 }
+
+    -- Chọn quest HauntedQuest2 theo level (bnn line 1627-1640):
+    --   2025-2049 → #1 Demonic Soul, từ 2050 trở lên → #2 Posessed Mummy
+    --   dưới 2025 không nhận được HauntedQuest2
+    local function GetBoneQuest()
+        local ok, level = pcall(function() return lp.Data.Level.Value end)
+        if not ok or type(level) ~= "number" then return nil end
+        if level >= 2050 then return { Id = 2, Mob = "Posessed Mummy" } end
+        if level >= 2025 then return { Id = 1, Mob = "Demonic Soul" } end
+        return nil
+    end
 
     -- =====================================================
     -- CHECK ĐẢO: Bones chỉ farm được ở Sea 3 (ThreeWorld)
@@ -1474,36 +1519,78 @@ local function farmBonesLoop()
                 return
             end
 
-            -- STEP 1: Accept HauntedQuest2 (bnn line 7580-7586)
-            -- Port QuestBoneAndkatakuri (bnn line 7193-7210):
-            -- còn xa NPC (> 8 studs) thì toTarget(NPC * (0,4,2)), tới nơi thì StartQuest
-            -- Chỉ nhận quest khi bật nút Auto Quest; tắt thì bỏ qua, chỉ đánh quái
-            if autoQuestEnabled and not HasQuest() then
-                if (QUEST_NPC_CF.Position - hrp.Position).Magnitude > 8 then
-                    BnnToTarget(QUEST_NPC_CF * CFrame.new(0, 4, 2), true)
-                    FarmStatus:Set("Status: Flying to Quest NPC...")
-                else
-                    CommF:InvokeServer("StartQuest", BONE_QUEST, BONE_QUEST_N)
-                    FarmStatus:Set("Status: Accepted HauntedQuest2 ✅")
-                    task.wait(0.5)
+            -- ===== QUEST (bnn: LevelFarmController + QuestBoneAndkatakuri) =====
+            -- Tắt Auto Quest: bỏ qua hoàn toàn, đánh cả 4 loại mob xương.
+            -- Bật Auto Quest:
+            --   đang có quest → chỉ đánh mob của quest đó để hoàn thành; xong quest thì tự nhận lại
+            --   vừa nhận      → đánh luôn mob của quest trong 2.5s chờ dữ liệu cập nhật (bnn PendingUntil)
+            --   chưa có quest → bay tới NPC, tới nơi (<= 8 studs) thì StartQuest
+            local targets = BONE_MOBS
+            if autoQuestEnabled then
+                local quest = GetBoneQuest()
+                if not quest then
+                    FarmStatus:Set("Status: Auto Quest cần level >= 2025, đang đánh không quest")
+                elseif HasQuest() then
+                    local active = ActiveQuestMob()
+                    if active and not table.find(BONE_MOBS, active) then
+                        -- quest không thuộc khu bones → bỏ để nhận lại đúng quest (bnn ReconcileQuest)
+                        if tick() >= questState.nextAbandonAt then
+                            questState.nextAbandonAt = tick() + 5
+                            pcall(function() CommF:InvokeServer("AbandonQuest") end)
+                            FarmStatus:Set("Status: Bỏ quest không thuộc khu bones...")
+                        end
+                        return
+                    end
+                    targets = { active or quest.Mob }
+                elseif questState.pendingMob and tick() < questState.pendingUntil then
+                    targets = { questState.pendingMob }
+                elseif tick() >= questState.nextRequestAt then
+                    if (QUEST_NPC_CF.Position - hrp.Position).Magnitude > 8 then
+                        BnnToTarget(QUEST_NPC_CF * CFrame.new(0, 4, 2), true)
+                        FarmStatus:Set("Status: Flying to Quest NPC...")
+                        return
+                    end
+
+                    FarmStatus:Set("Status: Đang nhận quest...")
+                    local okReq, resp = pcall(function()
+                        return CommF:InvokeServer("StartQuest", BONE_QUEST, quest.Id)
+                    end)
+                    task.wait(0.4)
+
+                    -- bnn coi phản hồi 0 hoặc true là nhận thành công; thêm check dữ liệu quest cho chắc
+                    if (okReq and (resp == 0 or resp == true)) or HasQuest() then
+                        questState.pendingMob    = quest.Mob
+                        questState.pendingUntil  = tick() + 2.5
+                        questState.nextRequestAt = tick() + 15
+                        FarmStatus:Set("Status: Đã nhận quest → " .. quest.Mob .. " ✅")
+                    else
+                        -- Nhận thất bại: không đứng chờ ở NPC, đánh không quest rồi thử lại sau 30s
+                        questState.nextRequestAt = tick() + 30
+                        FarmStatus:Set("Status: Không nhận được quest (" .. tostring(resp) .. "), đánh không quest")
+                    end
+                    return
                 end
-                return
+                -- còn lại: đang chờ giãn nhịp sau khi nhận / sau khi nhận thất bại → đánh bình thường
             end
 
-            -- STEP 2: Tìm mob gần nhất
-            local mob = FindNearestMob(BONE_MOBS)
+            -- STEP 2: Tìm mob gần nhất trong danh sách mục tiêu
+            local mob = FindNearestMob(targets)
 
             if not mob then
                 -- Không có mob → bay lên spawn point Y+60 (bnn: toTarget(spawn * (0,60,0)))
-                -- tới trong 100 studs mà vẫn chưa thấy mob thì chuyển sang điểm kế (bnn: Magnitude <= 100)
-                local spawnCF = BONE_SPAWNS[spawnIndex]
+                -- Chỉ có 1 loại mục tiêu thì bay đúng điểm spawn của nó và chờ;
+                -- nhiều loại thì chuyển điểm kế khi tới trong 100 studs (bnn: Magnitude <= 100)
+                local single  = #targets == 1 and SPAWN_BY_MOB[targets[1]] or nil
+                local spawnCF = single or BONE_SPAWNS[spawnIndex]
                 if (spawnCF.Position - hrp.Position).Magnitude <= 100 then
-                    spawnIndex = spawnIndex % #BONE_SPAWNS + 1
+                    if not single then spawnIndex = spawnIndex % #BONE_SPAWNS + 1 end
                     task.wait(0.25)
                 else
                     BnnToTarget(spawnCF * CFrame.new(0, 60, 0))
                 end
-                FarmStatus:Set("Status: Searching bone mobs (spawn " .. spawnIndex .. "/" .. #BONE_SPAWNS .. ")...")
+                FarmStatus:Set(single
+                    and ("Status: Waiting for " .. targets[1] .. " to spawn...")
+                    or  ("Status: Searching bone mobs (spawn " .. spawnIndex .. "/" .. #BONE_SPAWNS .. ")..."))
                 return
             end
 
