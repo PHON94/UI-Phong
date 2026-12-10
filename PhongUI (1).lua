@@ -1,7 +1,7 @@
 --[[
-    PhongUI Aurora Crystal v1.11
+    PhongUI Aurora Crystal v1.12
     UI-only library for Roblox Studio experiences you own or are authorized to develop.
-    v1.11: Adds a one-time cinematic Aurora boot sequence with a glass scan reveal.
+    v1.12: Adds a longer Aurora Core boot sequence with precision reticle, layered scans, and staged HUD deployment.
     v1.8: Enhances Aurora colors, animated glass reflections, glowing borders, and subtle sparkles.
           Preserves draggable window, minimized icon, and scrollable tab sidebar.
 
@@ -2032,7 +2032,8 @@ function PhongUI:CreateWindow(options)
         return tab
     end
 
-    -- Cinematic one-time entrance: glass veil, Aurora scan, and staggered layout reveal.
+    -- Cinematic one-time entrance: extended Aurora boot, precision reticle,
+    -- layered scan passes, and a staged interface deployment.
     -- Set OpeningAnimation = false in CreateWindow options to skip the sequence.
     local function playOpeningSequence()
         if options.OpeningAnimation == false then
@@ -2046,21 +2047,25 @@ function PhongUI:CreateWindow(options)
         openingSequenceActive = true
         openingSequenceToken = openingSequenceToken + 1
         local sequenceToken = openingSequenceToken
+        local bootState
 
         local function addEntranceTween(object, duration, properties, style, direction, delaySeconds)
-            local info = TweenInfo.new(
-                duration,
-                style or Enum.EasingStyle.Quint,
-                direction or Enum.EasingDirection.Out
+            if not object then return nil end
+            local animation = TweenService:Create(
+                object,
+                TweenInfo.new(
+                    duration,
+                    style or Enum.EasingStyle.Quint,
+                    direction or Enum.EasingDirection.Out
+                ),
+                properties
             )
-            local animation = TweenService:Create(object, info, properties)
             table.insert(openingSequenceTweens, animation)
 
             if delaySeconds and delaySeconds > 0 then
                 task.delay(delaySeconds, function()
                     if openingSequenceActive
                         and openingSequenceToken == sequenceToken
-                        and object
                         and object.Parent then
                         animation:Play()
                     end
@@ -2071,22 +2076,34 @@ function PhongUI:CreateWindow(options)
             return animation
         end
 
-        -- Set the initial pose before creating the veil so the first rendered frame
-        -- is already composed; there is no one-frame flash of the final layout.
-        root.Rotation = -2.2
-        rootScale.Scale = 0.78
+        local function setBootStage(delaySeconds, message, color)
+            task.delay(delaySeconds, function()
+                if openingSequenceActive
+                    and openingSequenceToken == sequenceToken
+                    and bootState
+                    and bootState.Parent then
+                    bootState.Text = message
+                    bootState.TextColor3 = color or theme.Text
+                end
+            end)
+        end
+
+        -- Start with the shell just outside its final visual state. The whole
+        -- sequence is finite; no new RenderStepped loop or permanent tween is added.
+        root.Rotation = -1.8
+        rootScale.Scale = 0.76
         root.BackgroundTransparency = 1
         rootStroke.Transparency = 1
-        topbar.Position = UDim2.fromOffset(0, -14)
-        body.Position = UDim2.fromOffset(0, 72)
-        body.Size = UDim2.new(1, 0, 1, -72)
-        sidebar.Position = UDim2.fromOffset(-10, 12)
-        pageHolder.Position = UDim2.fromOffset(sidebarWidth + 34, 12)
+        topbar.Position = UDim2.fromOffset(0, -18)
+        body.Position = UDim2.fromOffset(0, 76)
+        body.Size = UDim2.new(1, 0, 1, -76)
+        sidebar.Position = UDim2.fromOffset(-14, 12)
+        pageHolder.Position = UDim2.fromOffset(sidebarWidth + 38, 12)
 
         local veil = make("Frame", {
             Name = "AuroraBootVeil",
             BackgroundColor3 = theme.Background,
-            BackgroundTransparency = 0.12,
+            BackgroundTransparency = 0.07,
             BorderSizePixel = 0,
             Position = UDim2.fromScale(0, 0),
             Size = UDim2.fromScale(1, 1),
@@ -2096,35 +2113,151 @@ function PhongUI:CreateWindow(options)
         }, root)
         openingOverlay = veil
 
-        make("UIGradient", {
+        local veilGradient = make("UIGradient", {
             Color = ColorSequence.new({
-                ColorSequenceKeypoint.new(0, theme.Background:Lerp(theme.Accent2, 0.24)),
-                ColorSequenceKeypoint.new(0.5, theme.Background:Lerp(theme.Accent, 0.16)),
-                ColorSequenceKeypoint.new(1, theme.Background:Lerp(theme.Accent2, 0.24)),
+                ColorSequenceKeypoint.new(0, theme.Background:Lerp(theme.Accent2, 0.34)),
+                ColorSequenceKeypoint.new(0.48, theme.Background:Lerp(theme.Accent, 0.22)),
+                ColorSequenceKeypoint.new(1, theme.Background:Lerp(theme.Accent2, 0.30)),
             }),
             Transparency = NumberSequence.new({
-                NumberSequenceKeypoint.new(0, 0.08),
-                NumberSequenceKeypoint.new(0.5, 0.28),
-                NumberSequenceKeypoint.new(1, 0.08),
+                NumberSequenceKeypoint.new(0, 0.02),
+                NumberSequenceKeypoint.new(0.5, 0.18),
+                NumberSequenceKeypoint.new(1, 0.02),
             }),
             Rotation = 18,
             Offset = Vector2.new(-0.35, 0),
         }, veil)
+        local veilStroke = stroke(veil, theme.Accent, 0.22, 1.35)
 
-        local veilStroke = stroke(veil, theme.Accent, 0.38, 1.2)
+        -- Sparse technical grid: enough depth to read as a HUD without cluttering the menu.
+        local grid = make("Frame", {
+            Name = "AuroraBootGrid",
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            Size = UDim2.fromScale(1, 1),
+            ZIndex = 51,
+        }, veil)
+        local gridLines = {}
+        for index = 1, 8 do
+            local line = make("Frame", {
+                Name = "GridV" .. index,
+                Position = UDim2.new(index / 9, 0, 0, 0),
+                Size = UDim2.new(0, 1, 1, 0),
+                BackgroundColor3 = theme.Accent,
+                BackgroundTransparency = 0.93,
+                BorderSizePixel = 0,
+                ZIndex = 51,
+            }, grid)
+            table.insert(gridLines, line)
+        end
+        for index = 1, 4 do
+            local line = make("Frame", {
+                Name = "GridH" .. index,
+                Position = UDim2.new(0, 0, index / 5, 0),
+                Size = UDim2.new(1, 0, 0, 1),
+                BackgroundColor3 = theme.Accent2,
+                BackgroundTransparency = 0.94,
+                BorderSizePixel = 0,
+                ZIndex = 51,
+            }, grid)
+            table.insert(gridLines, line)
+        end
 
-        -- Bright, narrow scan beam that travels once across the glass surface.
-        local scan = make("Frame", {
-            Name = "AuroraBootScan",
-            AnchorPoint = Vector2.new(0.5, 0.5),
-            Position = UDim2.new(-0.24, 0, 0.5, 0),
-            Size = UDim2.new(0.22, 0, 1.4, 0),
-            Rotation = 14,
+        local brand = textLabel(veil, "PHONGUI  //  AURORA INTERFACE", 10, theme.Accent, Enum.Font.GothamBold)
+        brand.Position = UDim2.fromOffset(17, 13)
+        brand.Size = UDim2.new(1, -34, 0, 17)
+        brand.TextTransparency = 1
+        brand.ZIndex = 55
+
+        local buildInfo = textLabel(veil, "VISUAL ENGINE  /  CORE INITIALIZATION", 8, theme.Muted, Enum.Font.Code)
+        buildInfo.Position = UDim2.fromOffset(18, 31)
+        buildInfo.Size = UDim2.new(1, -36, 0, 13)
+        buildInfo.TextTransparency = 1
+        buildInfo.ZIndex = 55
+
+        local buildTag = textLabel(veil, "BOOT  //  01.12", 8, theme.Accent2, Enum.Font.Code)
+        buildTag.Position = UDim2.new(1, -118, 0, 15)
+        buildTag.Size = UDim2.fromOffset(100, 14)
+        buildTag.TextXAlignment = Enum.TextXAlignment.Right
+        buildTag.TextTransparency = 1
+        buildTag.ZIndex = 55
+
+        local headerRule = make("Frame", {
+            Name = "BootHeaderRule",
+            Position = UDim2.fromOffset(18, 49),
+            Size = UDim2.new(1, -36, 0, 1),
             BackgroundColor3 = theme.Accent,
-            BackgroundTransparency = 0.2,
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            ZIndex = 52,
+        }, veil)
+
+        -- Central precision reticle with rotating markers.
+        local reticleCenterY = 0.405
+        local function createReticleRing(name, diameter, color, initialRotation, thickness)
+            local ring = make("Frame", {
+                Name = name,
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.new(0.5, 0, reticleCenterY, 0),
+                Size = UDim2.fromOffset(diameter, diameter),
+                BackgroundTransparency = 1,
+                BorderSizePixel = 0,
+                Rotation = initialRotation,
+                ZIndex = 52,
+            }, veil)
+            corner(ring, math.floor(diameter / 2))
+            local ringOutline = stroke(ring, color, 0.28, thickness)
+            local marker = make("Frame", {
+                Name = "ReticleMarker",
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.new(0.5, 0, 0, 2),
+                Size = UDim2.fromOffset(7, 2),
+                BackgroundColor3 = color,
+                BackgroundTransparency = 0.05,
+                BorderSizePixel = 0,
+                ZIndex = 53,
+            }, ring)
+            corner(marker, 2)
+            return ring, ringOutline
+        end
+
+        local outerRing, outerRingStroke = createReticleRing("AuroraReticleOuter", 128, theme.Accent, -24, 1.35)
+        local innerRing, innerRingStroke = createReticleRing("AuroraReticleInner", 92, theme.Accent2, 18, 1.1)
+
+        local core = make("Frame", {
+            Name = "AuroraCoreNode",
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.new(0.5, 0, reticleCenterY, 0),
+            Size = UDim2.fromOffset(11, 11),
+            BackgroundColor3 = Color3.fromRGB(232, 250, 255),
+            BackgroundTransparency = 0.05,
+            BorderSizePixel = 0,
+            ZIndex = 54,
+        }, veil)
+        corner(core, 99)
+        local coreStroke = stroke(core, theme.Accent, 0.05, 1.4)
+        local coreScale = make("UIScale", { Scale = 0.2 }, core)
+
+        local coreCaption = textLabel(veil, "A U R O R A   C O R E", 8, theme.Muted, Enum.Font.Code)
+        coreCaption.AnchorPoint = Vector2.new(0.5, 0)
+        coreCaption.Position = UDim2.new(0.5, 0, reticleCenterY, 69)
+        coreCaption.Size = UDim2.fromOffset(190, 13)
+        coreCaption.TextXAlignment = Enum.TextXAlignment.Center
+        coreCaption.TextTransparency = 1
+        coreCaption.ZIndex = 55
+
+        -- Two independent scan passes add depth; both are destroyed with the veil.
+        local scan = make("Frame", {
+            Name = "AuroraBootScanBeam",
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.new(-0.28, 0, 0.5, 0),
+            Size = UDim2.new(0.2, 0, 1.45, 0),
+            Rotation = 14,
+            BackgroundColor3 = Color3.new(1, 1, 1),
+            BackgroundTransparency = 0.26,
             BorderSizePixel = 0,
             Active = false,
-            ZIndex = 51,
+            ZIndex = 54,
         }, veil)
         make("UIGradient", {
             Color = ColorSequence.new({
@@ -2134,104 +2267,193 @@ function PhongUI:CreateWindow(options)
             }),
             Transparency = NumberSequence.new({
                 NumberSequenceKeypoint.new(0, 1),
-                NumberSequenceKeypoint.new(0.32, 0.92),
-                NumberSequenceKeypoint.new(0.5, 0.22),
-                NumberSequenceKeypoint.new(0.68, 0.92),
+                NumberSequenceKeypoint.new(0.34, 0.91),
+                NumberSequenceKeypoint.new(0.5, 0.18),
+                NumberSequenceKeypoint.new(0.66, 0.91),
                 NumberSequenceKeypoint.new(1, 1),
             }),
             Rotation = 0,
         }, scan)
 
-        -- Small transient HUD chip gives the opening a deliberate tech boot-up feel.
-        -- Scale its width to the fitted window so it also fits compact mobile layouts.
-        local hudWidth = math.max(152, math.min(224, width - 24))
+        local scanLine = make("Frame", {
+            Name = "AuroraHorizontalScan",
+            Position = UDim2.new(0, 0, -0.12, 0),
+            Size = UDim2.new(1, 0, 0, 2),
+            BackgroundColor3 = theme.Accent,
+            BackgroundTransparency = 0.62,
+            BorderSizePixel = 0,
+            ZIndex = 53,
+        }, veil)
+        make("UIGradient", {
+            Color = ColorSequence.new({
+                ColorSequenceKeypoint.new(0, theme.Accent2),
+                ColorSequenceKeypoint.new(0.5, Color3.new(1, 1, 1)),
+                ColorSequenceKeypoint.new(1, theme.Accent),
+            }),
+            Transparency = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 1),
+                NumberSequenceKeypoint.new(0.5, 0.28),
+                NumberSequenceKeypoint.new(1, 1),
+            }),
+            Rotation = 0,
+        }, scanLine)
+
+        -- Compact status console and progress meter.
+        local hudWidth = math.max(174, math.min(270, width - 32))
         local hud = make("Frame", {
             Name = "AuroraBootHUD",
             AnchorPoint = Vector2.new(0.5, 0.5),
-            Position = UDim2.fromScale(0.5, 0.56),
-            Size = UDim2.fromOffset(hudWidth, 54),
+            Position = UDim2.new(0.5, 0, 0.765, 0),
+            Size = UDim2.fromOffset(hudWidth, 68),
             BackgroundColor3 = theme.Surface2,
             BackgroundTransparency = 0.2,
             BorderSizePixel = 0,
-            ZIndex = 52,
+            ZIndex = 56,
         }, veil)
-        corner(hud, 9)
-        local hudStroke = stroke(hud, theme.Accent, 0.3, 1.15)
+        corner(hud, 10)
+        local hudStroke = stroke(hud, theme.Accent, 0.22, 1.25)
+        local hudScale = make("UIScale", { Scale = 0.82 }, hud)
 
         local hudTitle = textLabel(hud, "PHONGUI  /  AURORA CORE", 9, theme.Accent, Enum.Font.GothamBold)
-        hudTitle.Position = UDim2.fromOffset(12, 5)
-        hudTitle.Size = UDim2.new(1, -24, 0, 16)
-        hudTitle.TextTransparency = 0
-        hudTitle.ZIndex = 53
+        hudTitle.Position = UDim2.fromOffset(12, 7)
+        hudTitle.Size = UDim2.new(1, -24, 0, 15)
+        hudTitle.TextTransparency = 1
+        hudTitle.ZIndex = 57
 
-        local hudState = textLabel(hud, "INITIALIZING SYSTEM", 9, theme.Text, Enum.Font.GothamMedium)
-        hudState.Position = UDim2.fromOffset(12, 21)
-        hudState.Size = UDim2.new(1, -24, 0, 13)
-        hudState.TextTransparency = 0.08
-        hudState.ZIndex = 53
+        bootState = textLabel(hud, "POWERING UP  /  GLASS ENGINE", 9, theme.Text, Enum.Font.Code)
+        bootState.Position = UDim2.fromOffset(12, 25)
+        bootState.Size = UDim2.new(1, -24, 0, 14)
+        bootState.TextTransparency = 1
+        bootState.ZIndex = 57
+
+        local statusDot = make("Frame", {
+            Name = "BootStatusDot",
+            AnchorPoint = Vector2.new(1, 0.5),
+            Position = UDim2.new(1, -12, 0, 32),
+            Size = UDim2.fromOffset(5, 5),
+            BackgroundColor3 = theme.Accent2,
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            ZIndex = 58,
+        }, hud)
+        corner(statusDot, 99)
 
         local progressTrack = make("Frame", {
             Name = "BootProgressTrack",
-            Position = UDim2.fromOffset(12, 42),
-            Size = UDim2.new(1, -24, 0, 3),
+            Position = UDim2.fromOffset(12, 51),
+            Size = UDim2.new(1, -24, 0, 4),
             BackgroundColor3 = theme.Background,
-            BackgroundTransparency = 0.18,
+            BackgroundTransparency = 1,
             BorderSizePixel = 0,
-            ZIndex = 53,
+            ZIndex = 57,
         }, hud)
-        corner(progressTrack, 3)
+        corner(progressTrack, 4)
 
         local progressFill = make("Frame", {
             Name = "BootProgressFill",
             Size = UDim2.new(0, 0, 1, 0),
             BackgroundColor3 = theme.Accent,
+            BackgroundTransparency = 0,
             BorderSizePixel = 0,
-            ZIndex = 54,
+            ZIndex = 58,
         }, progressTrack)
-        corner(progressFill, 3)
+        corner(progressFill, 4)
         make("UIGradient", {
             Color = ColorSequence.new(theme.Accent, theme.Accent2),
             Rotation = 0,
         }, progressFill)
 
-        -- Main shell materializes first; content regions follow in a gentle cascade.
-        addEntranceTween(rootScale, 0.58, { Scale = 1 }, Enum.EasingStyle.Back)
-        addEntranceTween(root, 0.48, { BackgroundTransparency = glassTransparency }, Enum.EasingStyle.Sine)
-        addEntranceTween(root, 0.58, { Rotation = 0 }, Enum.EasingStyle.Quint)
-        addEntranceTween(rootStroke, 0.26, { Transparency = 0.08 }, Enum.EasingStyle.Sine)
-        addEntranceTween(rootStroke, 0.3, { Transparency = 0.2 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 0.34)
-        addEntranceTween(topbar, 0.46, { Position = UDim2.fromOffset(0, 4) }, Enum.EasingStyle.Back, Enum.EasingDirection.Out, 0.04)
-        addEntranceTween(body, 0.52, {
+        local footer = textLabel(veil, "SECURE SESSION  /  INTERFACE DEPLOYMENT", 8, theme.Muted, Enum.Font.Code)
+        footer.AnchorPoint = Vector2.new(0.5, 1)
+        footer.Position = UDim2.new(0.5, 0, 1, -11)
+        footer.Size = UDim2.new(1, -32, 0, 12)
+        footer.TextXAlignment = Enum.TextXAlignment.Center
+        footer.TextTransparency = 1
+        footer.ZIndex = 55
+
+        -- Reveal the shell first, then deploy the navigation and content in sequence.
+        addEntranceTween(rootScale, 0.92, { Scale = 1 }, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+        addEntranceTween(root, 0.8, { BackgroundTransparency = glassTransparency }, Enum.EasingStyle.Sine)
+        addEntranceTween(root, 1.05, { Rotation = 0 }, Enum.EasingStyle.Quint)
+        addEntranceTween(rootStroke, 0.42, { Transparency = 0.07 }, Enum.EasingStyle.Sine)
+        addEntranceTween(rootStroke, 0.48, { Transparency = 0.2 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 0.7)
+        addEntranceTween(topbar, 0.78, { Position = UDim2.fromOffset(0, 4) }, Enum.EasingStyle.Back, Enum.EasingDirection.Out, 0.16)
+        addEntranceTween(body, 0.88, {
             Position = UDim2.fromOffset(0, 58),
             Size = UDim2.new(1, 0, 1, -58),
-        }, Enum.EasingStyle.Quint, Enum.EasingDirection.Out, 0.1)
-        addEntranceTween(sidebar, 0.42, { Position = UDim2.fromOffset(12, 12) }, Enum.EasingStyle.Back, Enum.EasingDirection.Out, 0.18)
-        addEntranceTween(pageHolder, 0.48, { Position = UDim2.fromOffset(sidebarWidth + 24, 12) }, Enum.EasingStyle.Quint, Enum.EasingDirection.Out, 0.22)
-        addEntranceTween(scan, 0.78, {
-            Position = UDim2.new(1.24, 0, 0.5, 0),
+        }, Enum.EasingStyle.Quint, Enum.EasingDirection.Out, 0.25)
+        addEntranceTween(sidebar, 0.76, { Position = UDim2.fromOffset(12, 12) }, Enum.EasingStyle.Back, Enum.EasingDirection.Out, 0.48)
+        addEntranceTween(pageHolder, 0.82, { Position = UDim2.fromOffset(sidebarWidth + 24, 12) }, Enum.EasingStyle.Quint, Enum.EasingDirection.Out, 0.62)
+
+        -- Reticle spins in opposing directions while the core powers on.
+        addEntranceTween(outerRing, 2.65, { Rotation = 336 }, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, 0.12)
+        addEntranceTween(innerRing, 2.5, { Rotation = -342 }, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, 0.16)
+        addEntranceTween(coreScale, 0.62, { Scale = 1.12 }, Enum.EasingStyle.Back, Enum.EasingDirection.Out, 0.32)
+        addEntranceTween(coreScale, 0.42, { Scale = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 1.02)
+        addEntranceTween(coreStroke, 0.55, { Transparency = 0.48 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 1.5)
+        addEntranceTween(coreCaption, 0.38, { TextTransparency = 0.12 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 0.55)
+
+        -- Boot diagnostics fade in with the scan passes and a clearly visible progress bar.
+        addEntranceTween(brand, 0.38, { TextTransparency = 0.02 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 0.12)
+        addEntranceTween(buildInfo, 0.42, { TextTransparency = 0.22 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 0.24)
+        addEntranceTween(buildTag, 0.38, { TextTransparency = 0.12 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 0.2)
+        addEntranceTween(headerRule, 0.4, { BackgroundTransparency = 0.38 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 0.22)
+        addEntranceTween(hud, 0.52, { BackgroundTransparency = 0.13 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 0.42)
+        addEntranceTween(hudStroke, 0.52, { Transparency = 0.12 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 0.42)
+        addEntranceTween(hudScale, 0.62, { Scale = 1 }, Enum.EasingStyle.Back, Enum.EasingDirection.Out, 0.4)
+        addEntranceTween(hudTitle, 0.4, { TextTransparency = 0.02 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 0.48)
+        addEntranceTween(bootState, 0.42, { TextTransparency = 0.08 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 0.55)
+        addEntranceTween(statusDot, 0.35, { BackgroundTransparency = 0.05 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 0.52)
+        addEntranceTween(progressTrack, 0.4, { BackgroundTransparency = 0.24 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 0.48)
+        addEntranceTween(progressFill, 2.55, { Size = UDim2.new(1, 0, 1, 0) }, Enum.EasingStyle.Quint, Enum.EasingDirection.Out, 0.58)
+        addEntranceTween(footer, 0.42, { TextTransparency = 0.25 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 0.7)
+
+        addEntranceTween(scan, 2.45, {
+            Position = UDim2.new(1.28, 0, 0.5, 0),
             BackgroundTransparency = 1,
-        }, Enum.EasingStyle.Quint)
-        addEntranceTween(progressFill, 0.58, { Size = UDim2.new(1, 0, 1, 0) }, Enum.EasingStyle.Quint, Enum.EasingDirection.Out, 0.08)
-        addEntranceTween(veil, 0.72, { BackgroundTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 0.12)
-        addEntranceTween(veilStroke, 0.68, { Transparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 0.12)
-        addEntranceTween(hud, 0.24, { BackgroundTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 0.66)
-        addEntranceTween(hudStroke, 0.22, { Transparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 0.66)
-        addEntranceTween(hudTitle, 0.2, { TextTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 0.66)
-        addEntranceTween(hudState, 0.2, { TextTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 0.66)
-        addEntranceTween(progressTrack, 0.2, { BackgroundTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 0.66)
-        addEntranceTween(progressFill, 0.2, { BackgroundTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 0.66)
+        }, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, 0.12)
+        addEntranceTween(scanLine, 2.2, {
+            Position = UDim2.new(0, 0, 1.12, 0),
+            BackgroundTransparency = 1,
+        }, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, 0.28)
+        addEntranceTween(veilGradient, 2.8, {
+            Rotation = -12,
+            Offset = Vector2.new(0.35, 0),
+        }, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, 0.08)
 
-        task.delay(0.58, function()
-            if openingSequenceActive
-                and openingSequenceToken == sequenceToken
-                and hudState
-                and hudState.Parent then
-                hudState.Text = "SYSTEM ONLINE  /  READY"
-                hudState.TextColor3 = theme.Accent
-            end
-        end)
+        setBootStage(0.92, "CALIBRATING OPTICAL MATRIX", theme.Text)
+        setBootStage(1.62, "SYNCHRONIZING AURORA LAYERS", theme.Text)
+        setBootStage(2.28, "DEPLOYING INTERFACE MODULES", theme.Text)
+        setBootStage(2.55, "SYSTEM ONLINE  /  READY", theme.Accent)
+        addEntranceTween(statusDot, 0.28, { BackgroundColor3 = theme.Accent }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 2.55)
 
-        task.delay(0.96, function()
+        -- The veil remains long enough for the boot sequence to read clearly, then
+        -- dissolves in layers. Decorative objects are all removed with the overlay.
+        addEntranceTween(veil, 0.92, { BackgroundTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 2.72)
+        addEntranceTween(veilStroke, 0.88, { Transparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 2.72)
+        addEntranceTween(grid, 0.68, { BackgroundTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 2.68)
+        for _, line in ipairs(gridLines) do
+            addEntranceTween(line, 0.55, { BackgroundTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 2.62)
+        end
+        addEntranceTween(outerRingStroke, 0.62, { Transparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 2.62)
+        addEntranceTween(innerRingStroke, 0.62, { Transparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 2.62)
+        addEntranceTween(core, 0.45, { BackgroundTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 2.62)
+        addEntranceTween(coreStroke, 0.45, { Transparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 2.62)
+        addEntranceTween(coreCaption, 0.38, { TextTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 2.62)
+        addEntranceTween(brand, 0.4, { TextTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 2.68)
+        addEntranceTween(buildInfo, 0.4, { TextTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 2.68)
+        addEntranceTween(buildTag, 0.4, { TextTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 2.68)
+        addEntranceTween(headerRule, 0.4, { BackgroundTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 2.68)
+        addEntranceTween(hud, 0.42, { BackgroundTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 3.12)
+        addEntranceTween(hudStroke, 0.4, { Transparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 3.12)
+        addEntranceTween(hudTitle, 0.34, { TextTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 3.12)
+        addEntranceTween(bootState, 0.34, { TextTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 3.12)
+        addEntranceTween(statusDot, 0.34, { BackgroundTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 3.12)
+        addEntranceTween(progressTrack, 0.34, { BackgroundTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 3.12)
+        addEntranceTween(progressFill, 0.34, { BackgroundTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 3.12)
+        addEntranceTween(footer, 0.34, { TextTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 3.12)
+
+        task.delay(3.78, function()
             if openingSequenceActive and openingSequenceToken == sequenceToken then
                 if openingOverlay and openingOverlay.Parent then
                     openingOverlay:Destroy()
@@ -2241,6 +2463,7 @@ function PhongUI:CreateWindow(options)
                 table.clear(openingSequenceTweens)
                 if root.Parent then
                     root.Rotation = 0
+                    rootScale.Scale = 1
                     root.BackgroundTransparency = glassTransparency
                     rootStroke.Transparency = 0.2
                     topbar.Position = UDim2.fromOffset(0, 4)
@@ -2259,7 +2482,7 @@ function PhongUI:CreateWindow(options)
 end
 
 function PhongUI:GetVersion()
-    return "1.11-AuroraCrystal-CinematicIntro"
+    return "1.12-AuroraCrystal-CinematicCore"
 end
 
 function PhongUI:GetThemes()
