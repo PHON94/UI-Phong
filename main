@@ -300,11 +300,24 @@ pcall(function()
 end)
 
 -- =====================================================
--- BNN getBladeHits — port từ bnn line 5926-5945
--- Scan parts của mob trong range từ hrp của player
--- Trả về list BasePart bị hit
+-- TẤN CÔNG — port từ Attack_extract.lua (file attack mới). Số dòng = dòng trong file gốc.
+--   getBladeHits (20500-20646)        AttackAOE (20648-21033)
+--   attackMelee (21046-21093)         AttackFunction (21097-21115)
+--   AttackFunctionnhungSuper (21117)  UseFruitM1 / handler7 (21154-22703)
+-- Bỏ qua: ShootM1 (súng) và phần tính giá trị Validator2, Kill Aura DragonStorm,
+--   nhánh riêng Kitsune / Gas (cần mục tiêu thứ hai).
+-- Khác bnn: không gồm người chơi (includeChars luôn tắt) → chỉ đánh quái trong Workspace.Enemies.
 -- =====================================================
-local HIT_PARTS = {
+local CombatUtil = nil
+pcall(function()
+    CombatUtil = require(ReplicatedStorage.Modules.CombatUtil)
+end)
+
+-- Settings["Attack No Animation "]: bật = RegisterAttack(0) + RegisterHit, không chạy animation
+local AttackNoAnimation = true
+
+-- Bộ phận được tính là trúng đòn (bảng data2 trong file gốc)
+local BODY_PARTS = {
     RightUpperArm = true, RightLowerArm = true, RightHand = true,
     RightUpperLeg = true, RightLowerLeg = true, RightFoot = true,
     LeftUpperArm  = true, LeftLowerArm  = true, LeftHand  = true,
@@ -312,25 +325,36 @@ local HIT_PARTS = {
     UpperTorso = true, LowerTorso = true, Head = true,
 }
 
+-- getBladeHits (20500-20646): với mỗi mob, nếu hrp (hoặc điểm thấp hơn khi mob to) cách gốc
+-- < 10 + range + Size.X/2 thì lấy các BasePart con trực tiếp trong range + Size.X/2
 local function GetBladeHits(char, originParts, range)
-    local hits = {}
+    local hits    = {}
     local enemies = workspace:FindFirstChild("Enemies")
     if not enemies then return hits end
+    local origin = originParts[1].Position
 
-    for _, mob in ipairs(enemies:GetChildren()) do
-        if mob:IsDescendantOf(workspace) and mob ~= char then
-            local mobHrp = mob:FindFirstChild("HumanoidRootPart")
-            if mobHrp then
-                local origin = originParts[1].Position
-                local dist   = (mobHrp.Position - origin).Magnitude
+    for _, model in ipairs(enemies:GetChildren()) do
+        if model ~= char and model:IsDescendantOf(workspace) then
+            local mHrp = model:FindFirstChild("HumanoidRootPart")
+            if mHrp then
+                local points = { mHrp.Position }
+                if mHrp.Size.Y > 5 then
+                    table.insert(points, (mHrp.CFrame * CFrame.new(0, -mHrp.Size.Y * 1.5 + 3, 0)).Position)
+                end
 
-                if dist < range + mobHrp.Size.X / 2 + 10 then
-                    -- Scan từng part của mob
-                    for _, part in ipairs(mob:GetDescendants()) do
-                        if part:IsA("BasePart") and HIT_PARTS[part.Name] then
-                            if (part.Position - origin).Magnitude <= range + mobHrp.Size.X / 2 then
-                                table.insert(hits, part)
-                            end
+                local near = false
+                for _, p in ipairs(points) do
+                    if (p - origin).Magnitude < 10 + range + mHrp.Size.X / 2 then
+                        near = true
+                        break
+                    end
+                end
+
+                if near then
+                    for _, child in ipairs(model:GetChildren()) do
+                        if child:IsA("BasePart")
+                            and (child.Position - origin).Magnitude <= range + mHrp.Size.X / 2 then
+                            table.insert(hits, child)
                         end
                     end
                 end
@@ -340,133 +364,217 @@ local function GetBladeHits(char, originParts, range)
     return hits
 end
 
--- =====================================================
--- BNN AttackAOE — port từ bnn line 5964-5984
--- Scan mob trong range, trả về { {mob, hitPart}, ... }
--- =====================================================
-local CombatUtil = nil
-pcall(function()
-    CombatUtil = require(ReplicatedStorage.Modules.CombatUtil)
-end)
+local function GetRigOfHitPart(part)
+    if CombatUtil then
+        local ok, rig = pcall(function() return CombatUtil:GetRigOfHitPart(part) end)
+        if ok and rig then return rig end
+    end
+    local m = part.Parent
+    while m and not m:FindFirstChildOfClass("Humanoid") do m = m.Parent end
+    return m
+end
 
-local function AttackAOE(range, includeChars)
+local function IsVulnerable(rig)
+    if CombatUtil then
+        local ok, v = pcall(function() return CombatUtil:IsVulnerable(rig) end)
+        if ok then return v and true or false end
+    end
+    local h = rig:FindFirstChildOfClass("Humanoid")
+    return h ~= nil and h.Health > 0
+end
+
+-- AttackAOE (20648-21033): trả về { {rig, part}, ... } hoặc nil nếu không có ai
+local function AttackAOE(range)
     local char = lp.Character
-    if not char then return nil end
-    local hrp = char:FindFirstChild("HumanoidRootPart")
+    local hrp  = char and char:FindFirstChild("HumanoidRootPart")
     if not hrp then return nil end
 
-    local results  = {}
-    local seen     = {}
-    local hitParts = GetBladeHits(char, { hrp }, range or 80)
+    local results, seen = {}, {}
+    local mySummoner = char:FindFirstChild("Summoner")
 
-    for _, part in ipairs(hitParts) do
-        local mob = part.Parent
-        -- GetRigOfHitPart fallback
-        while mob and not mob:FindFirstChildOfClass("Humanoid") do
-            mob = mob.Parent
-        end
-
-        if mob and not seen[mob] then
-            local mobHum = mob:FindFirstChildOfClass("Humanoid")
-            -- IsVulnerable fallback: mob còn sống và không phải player
-            local isVulnerable = mobHum and mobHum.Health > 0
-                and not Players:GetPlayerFromCharacter(mob)
-
-            if isVulnerable then
-                table.insert(results, { mob, part })
-                seen[mob] = true
+    for _, part in ipairs(GetBladeHits(char, { hrp }, range or 80)) do
+        local rig = GetRigOfHitPart(part)
+        if rig and not seen[rig] and BODY_PARTS[part.Name] and IsVulnerable(rig) then
+            local summoner  = rig:FindFirstChild("Summoner")
+            local isMine    = summoner ~= nil and summoner.Value == lp          -- summon của mình
+            local isMyOwner = mySummoner ~= nil and mySummoner.Value ~= nil
+                and rig == mySummoner.Value.Character                           -- chủ của mình (nếu mình là summon)
+            if rig ~= char and not isMine and not isMyOwner then
+                table.insert(results, { rig, part })
+                seen[rig] = true
             end
         end
     end
-
     return #results > 0 and results or nil
 end
 
--- =====================================================
--- BNN AttackFunction — port từ bnn line 6033-6048
--- Dùng E:FireServer + l:FireServer (RegisterAttack/RegisterHit)
--- Fallback VirtualUser nếu remote chưa ready
--- =====================================================
+-- Gửi một lượt đánh không animation: RegisterAttack(0) + RegisterHit(partĐầu, phầnCònLại)
+local function FireHits(hits)
+    if not hits or not CommE or not CommHit then return false end
+    return pcall(function()
+        CommE:FireServer(0)
+        CommHit:FireServer(table.remove(hits, 1)[2], hits)
+    end)
+end
+
+-- attackMelee (21046-21093): đánh có animation moveset của vũ khí
+local meleeCombo = 0
+local function AttackMelee(range)
+    local char = lp.Character
+    local tool = char and char:FindFirstChildOfClass("Tool")
+    if not tool or not CombatUtil or not CommE or not CommHit then return false end
+
+    local hits = AttackAOE(range)
+    if not hits then return false end
+
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    return pcall(function()
+        local animCache = CombatUtil:GetMovesetAnimCache(hum)
+        if not animCache then return end
+        local weaponName = CombatUtil:GetWeaponName(tool)
+        local weaponData = CombatUtil:GetWeaponData(weaponName)
+        if not CombatUtil:CanAttack(char, weaponData.WeaponType) then return end
+
+        meleeCombo = meleeCombo + 1
+        if #weaponData.Moveset.Basic < meleeCombo then meleeCombo = 1 end
+
+        local anim  = animCache[CombatUtil:GetPureWeaponName(weaponName) .. "-basic" .. meleeCombo]
+        local speed = anim:GetAttribute("SpeedMult") or 1
+        CommE:FireServer(anim.Length / speed)
+        CommHit:FireServer(table.remove(hits, 1)[2], hits)
+        anim:Play(0.1, 1, speed)
+    end)
+end
+
+-- AttackFunction (21097-21115)
 local function AttackFunction(range)
     local char = lp.Character
     if not char then return end
-
-    -- Stun guard (bnn line 6034)
     local stun = char:FindFirstChild("Stun")
     if stun and stun.Value ~= 0 then return end
 
-    -- Thử dùng remote chính thống từ bnn
     if CommE and CommHit then
-        local ok = pcall(function()
-            local hits = AttackAOE(range or 30, false)
-            if not hits then return end
-
-            -- E:FireServer(0) — sync animation (bnn line 6044)
-            CommE:FireServer(0)
-
-            -- l:FireServer(hitPart, hitList) — gửi damage (bnn line 6045)
-            local firstHit = table.remove(hits, 1)
-            CommHit:FireServer(firstHit[2], hits)
-        end)
-
-        if ok then return end
+        if AttackNoAnimation then
+            FireHits(AttackAOE(range))
+        else
+            AttackMelee(range)
+        end
+        return
     end
 
-    -- Fallback: VirtualUser + firetouchinterest
-    EquipSelectedWeapon()
-    local tool   = char:FindFirstChildOfClass("Tool")
-    local handle = tool and tool:FindFirstChild("Handle")
-
+    -- Remote chưa load được: click chuột giả lập (không chắc gây sát thương)
     pcall(function()
         VirtualUser:CaptureController()
         VirtualUser:Button1Down(Vector2.new(0, 0), workspace.CurrentCamera.CFrame)
         task.wait(0.05)
         VirtualUser:Button1Up(Vector2.new(0, 0), workspace.CurrentCamera.CFrame)
     end)
-
-    if handle then
-        local enemies = workspace:FindFirstChild("Enemies")
-        if enemies then
-            for _, mob in ipairs(enemies:GetChildren()) do
-                local mobHrp = mob:FindFirstChild("HumanoidRootPart")
-                local hrp    = char:FindFirstChild("HumanoidRootPart")
-                if mobHrp and hrp and (hrp.Position - mobHrp.Position).Magnitude <= (range or 30) then
-                    pcall(function()
-                        firetouchinterest(handle, mobHrp, 0)
-                        firetouchinterest(handle, mobHrp, 1)
-                    end)
-                end
-            end
-        end
-    end
 end
 
--- =====================================================
--- ClickM1 — port từ bnn line 6138-6148
--- gọi AttackFunction(30) cho melee/sword (bnn: l and 80 or 30)
--- =====================================================
-local function ClickM1(mob)
+-- AttackFunctionnhungSuper / handler6 (21117-21153): AOE không animation, mặc định 80 studs
+local function AttackFunctionSuper(range)
+    local char = lp.Character
+    if not char then return end
+    local stun = char:FindFirstChild("Stun")
+    if stun and stun.Value ~= 0 then return end
+    FireHits(AttackAOE(range or 80))
+end
+
+-- Trái ác quỷ đang cầm trên tay (bnn: NameWeapon("Blox Fruit") rồi char:FindFirstChild)
+local function GetHeldFruit()
+    local char = lp.Character
+    if not char then return nil end
+    for _, t in ipairs(char:GetChildren()) do
+        if t:IsA("Tool") and t.ToolTip == "Blox Fruit" then return t end
+    end
+    return nil
+end
+
+-- sharedState6.value (21139-21148): chặn gọi lại nếu cách lần trước < 0.12s
+local fruitThrottleAt = 0
+local function FruitThrottle()
+    local now = os.clock()
+    if fruitThrottleAt > 0 and now - fruitThrottleAt < 0.12 then return false end
+    fruitThrottleAt = now
+    return true
+end
+
+-- UseFruitM1 / handler7 (21154-22703), nhánh chung (không có mục tiêu thứ hai).
+-- Trả về true nếu đã xử lý (đánh hoặc bị throttle), false thì người gọi đánh bằng AttackFunction.
+local function UseFruitM1(target)
+    local char    = lp.Character
+    local primary = char and (char.PrimaryPart or char:FindFirstChild("HumanoidRootPart"))
+    if not primary or not target then return false end
+    local tHrp  = target:FindFirstChild("HumanoidRootPart")
+    local tPart = target.PrimaryPart or tHrp
+    if not tPart then return false end
+
+    local tool = GetHeldFruit()
+    if not tool then return false end
+
+    local position  = tPart.Position
+    local direction = (position - primary.Position).Unit
+    local lcr = tool:FindFirstChild("LeftClickRemote")
+    local rf  = tool:FindFirstChild("RemoteFunction")
+    local re  = tool:FindFirstChild("RemoteEvent")
+
+    -- Trái không có LeftClickRemote nhưng có RemoteFunction: bấm "TAP"
+    if not lcr and rf then
+        pcall(function()
+            if re then re:FireServer(position) end
+            rf:InvokeServer("TAP")
+        end)
+        return true
+    end
+    if not lcr then return false end
+
+    if tool.Name == "Mammoth-Mammoth" then
+        if FruitThrottle() then pcall(function() lcr:FireServer(position) end) end
+        return true
+    end
+
+    -- Leopard / Mammoth / Dough đánh qua RegisterAttack(0.4) + RegisterHit
+    if string.find(tool.Name, "Leopard") or string.find(tool.Name, "Mammoth") or string.find(tool.Name, "Dough") then
+        local net = ReplicatedStorage:FindFirstChild("Modules") and ReplicatedStorage.Modules:FindFirstChild("Net")
+        local regAtk = net and net:FindFirstChild("RE/RegisterAttack")
+        local regHit = net and net:FindFirstChild("RE/RegisterHit")
+        if regAtk and regHit and tHrp then
+            pcall(function()
+                regAtk:FireServer(0.4)
+                regHit:FireServer(tHrp, { { target, tHrp } })
+            end)
+        end
+        return true
+    end
+
+    -- Các trái còn lại: LeftClickRemote:FireServer(hướng, 1), cách nhau >= 0.12s
+    if FruitThrottle() then
+        return pcall(function() lcr:FireServer(direction, 1) end)
+    end
+    return true
+end
+
+-- ClickM1 (bnn line 6138): chọn đường đánh theo vũ khí đang chọn
+--   Blox Fruit → UseFruitM1, không xử lý được thì rơi xuống AttackFunction
+--   còn lại     → AttackFunction(30)   (wide = true thì 80)
+local function ClickM1(mob, wide)
     if not mob or not mob.Parent then return end
 
     local hum    = mob:FindFirstChildOfClass("Humanoid")
     local mobHrp = mob:FindFirstChild("HumanoidRootPart")
     local char   = lp.Character
     local hrp    = char and char:FindFirstChild("HumanoidRootPart")
-
     if not hum or hum.Health <= 0 or not mobHrp or not hrp then return end
 
-    -- Stun guard (bnn line 6034)
-    local stun = char:FindFirstChild("Stun")
-    if stun and stun.Value ~= 0 then return end
-
-    -- Range check 70 studs (bnn line 6136)
+    -- cách mục tiêu < 70 studs (bnn line 6130-6136)
     if (hrp.Position - mobHrp.Position).Magnitude >= 70 then return end
 
-    -- Equip weapon
     EquipSelectedWeapon()
 
-    -- AttackFunction(30) — đúng như bnn line 6147: AttackFunction(l and 80 or 30)
-    AttackFunction(30)
+    local category = (SelectedWeapon and SelectedWeapon:Get()) or "Melee"
+    if category == "Blox Fruit" and UseFruitM1(mob) then return end
+
+    AttackFunction(wide and 80 or 30)
 end
 
 -- BONE MOB LIST: Vxeze tbl8
@@ -592,52 +700,15 @@ SelectedWeapon = WeaponSection:CreateSelectionBox({
 })
 
 -- =====================================================
--- AUTO CLICK — Setting Farm tab
--- port pattern từ bnn line 6138:
---   getgenv().ClickM1 = function(E, l) → AttackFunction(l and 80 or 30)
--- logic: loop mỗi interval giây, tìm mob gần nhất → ClickM1
--- Chạy độc lập với farm loop, không bị gộp vào
--- =====================================================
--- =====================================================
--- AUTO CLICK — port thẳng từ bnn line 6541-6554
--- Logic gốc bnn:
---   while Settings["Auto Click"] and task.wait() do
---     local o = AttackAOE(80, true)  ← scan AOE 80 studs
---     if o then UseFruitM1(o[1][1])  ← blox fruit
---     else AttackFunctionnhungSuperTrial() ← melee/sword
---
--- Port: AttackAOE → scan workspace.Enemies trong 80 studs
---       không cần target cụ thể, đánh tất cả mob xung quanh
---       không liên quan gì đến farm loop
+-- AUTO CLICK — port từ bnn line 6540-6554, khớp Attack_extract.lua
+--   đang cầm Blox Fruit → AttackAOE → UseFruitM1(mob đầu tiên)
+--   không cầm trái      → AttackFunctionnhungSuper (AOE không animation)
+-- Độc lập với farm. Tầm quét lấy từ slider (mặc định 80).
+-- Khác bnn: bnn dùng AttackAOE(80, true) tức gồm cả người chơi (range/1.5);
+-- ở đây chỉ đánh quái trong Workspace.Enemies.
 -- =====================================================
 local autoClickRunning = false
 local autoClickThread  = nil
-
--- AOE scan 80 studs xung quanh nv (port AttackAOE bnn line 5964)
-local function ScanAOE(range)
-    local char = lp.Character
-    local hrp  = char and char:FindFirstChild("HumanoidRootPart")
-    if not hrp then return nil end
-
-    local results = {}
-    local enemies = workspace:FindFirstChild("Enemies")
-    if not enemies then return nil end
-
-    for _, mob in ipairs(enemies:GetChildren()) do
-        if mob:IsA("Model") then
-            local mobHum = mob:FindFirstChildOfClass("Humanoid")
-            local mobHrp = mob:FindFirstChild("HumanoidRootPart")
-            if mobHum and mobHrp and mobHum.Health > 0 then
-                local dist = (mobHrp.Position - hrp.Position).Magnitude
-                if dist <= (range or 80) then
-                    table.insert(results, mob)
-                end
-            end
-        end
-    end
-
-    return #results > 0 and results or nil
-end
 
 local AutoClickSection = SettingFarmTab:CreateSection("Auto Click M1")
 
@@ -649,47 +720,46 @@ AutoClickSection:CreateToggle({
     Name     = "Auto Click M1",
     Default  = false,
     Callback = function(enabled)
-        autoClickRunning = enabled
+        autoClickRunning = enabled == true
 
-        if enabled then
-            if autoClickThread then
-                pcall(task.cancel, autoClickThread)
-                autoClickThread = nil
-            end
+        if autoClickThread then
+            pcall(task.cancel, autoClickThread)
+            autoClickThread = nil
+        end
 
-            -- port thẳng bnn line 6540-6554:
-            -- while enabled and task.wait() do
-            --   scan AOE 80 studs → ClickM1 từng mob
+        if autoClickRunning then
             autoClickThread = task.spawn(function()
                 while autoClickRunning do
-                    task.wait() -- same as bnn: task.wait() không delay
+                    task.wait() -- giống bnn: mỗi frame, không delay thêm
                     pcall(function()
-                        local mobs = ScanAOE(getgenv().AutoClickRange or 80)
-                        if not mobs then return end
-                        -- Equip weapon trước (bnn UsedualFlock)
-                        EquipSelectedWeapon()
-                        -- Đánh từng mob trong AOE (bnn AttackFunctionnhungSuperTrial)
-                        for _, mob in ipairs(mobs) do
-                            ClickM1(mob)
+                        local range = getgenv().AutoClickRange or 80
+
+                        -- Chưa cầm gì thì equip vũ khí đã chọn (đã cầm tay gì thì giữ nguyên)
+                        local char = lp.Character
+                        if char and not char:FindFirstChildOfClass("Tool") then
+                            EquipSelectedWeapon()
+                        end
+
+                        if GetHeldFruit() then
+                            local hits = AttackAOE(range)
+                            if not hits then return end
+                            UseFruitM1(hits[1][1])
+                        else
+                            AttackFunctionSuper(range)
                         end
                     end)
                 end
             end)
 
-            AutoClickLabel:Set("Click M1: 🟢 ON | AOE 80 studs")
+            AutoClickLabel:Set("Click M1: 🟢 ON | AOE " .. (getgenv().AutoClickRange or 80) .. " studs")
             Window:Notify({ Title = "PhongdzHub", Content = "Auto Click M1 ON 👊", Duration = 2 })
         else
-            if autoClickThread then
-                pcall(task.cancel, autoClickThread)
-                autoClickThread = nil
-            end
             AutoClickLabel:Set("Click M1: ⚫ OFF")
             Window:Notify({ Title = "PhongdzHub", Content = "Auto Click M1 OFF", Duration = 2 })
         end
     end,
 })
 
--- AOE range slider
 AutoClickSection:CreateSlider({
     Name     = "AOE Range (studs)",
     Min      = 10,
@@ -702,6 +772,22 @@ AutoClickSection:CreateSlider({
             and ("Click M1: 🟢 ON | AOE " .. v .. " studs")
             or  ("Click M1: ⚫ OFF | AOE " .. v .. " studs")
         )
+    end,
+})
+
+-- Settings["Attack No Animation "] của bnn: áp dụng cho đòn đánh trong farm (ClickM1 → AttackFunction)
+local AttackSection = SettingFarmTab:CreateSection("Attack")
+
+AttackSection:CreateToggle({
+    Name     = "Attack No Animation",
+    Default  = true,
+    Callback = function(enabled)
+        AttackNoAnimation = enabled == true
+        Window:Notify({
+            Title   = "PhongdzHub",
+            Content = AttackNoAnimation and "Attack No Animation ON" or "Attack No Animation OFF (đánh có animation)",
+            Duration = 2,
+        })
     end,
 })
 
