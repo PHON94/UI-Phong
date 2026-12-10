@@ -1,6 +1,7 @@
 --[[
-    PhongUI Aurora Crystal v1.9.3
+    PhongUI Aurora Crystal v1.10
     UI-only library for Roblox Studio experiences you own or are authorized to develop.
+    v1.10: Adds lightweight glass hover sweeps, soft glow, and press feedback to interactive controls.
     v1.8: Enhances Aurora colors, animated glass reflections, glowing borders, and subtle sparkles.
           Preserves draggable window, minimized icon, and scrollable tab sidebar.
 
@@ -285,6 +286,151 @@ local function addSparkleLayer(parent, animated)
     return layer
 end
 
+-- Adds lightweight interaction feedback to buttons without running permanent loops.
+-- The shine only sweeps on hover/press, keeping idle UI inexpensive.
+local function addGlassButtonFX(button, theme, config)
+    config = config or {}
+    if not button or not button:IsA("GuiButton") then
+        return nil
+    end
+
+    local surface = config.Surface or button
+    local baseColor = surface.BackgroundColor3
+    local outline = config.Outline
+    if not outline then
+        outline = stroke(surface, theme.Stroke, 0.58, 1)
+    end
+
+    local glassGradient = config.Gradient or surface:FindFirstChildOfClass("UIGradient")
+    local baseGradientOffset = glassGradient and glassGradient.Offset or Vector2.new(0, 0)
+
+    local scaleObject = config.ScaleObject
+    if config.Scale ~= false and not scaleObject then
+        scaleObject = make("UIScale", { Scale = 1 }, button)
+    end
+
+    local shine
+    local shineGradient
+    if config.Shine ~= false then
+        shine = make("Frame", {
+            Name = "GlassInteractionSheen",
+            BackgroundColor3 = Color3.new(1, 1, 1),
+            BackgroundTransparency = 0.94,
+            BorderSizePixel = 0,
+            Size = UDim2.fromScale(1, 1),
+            Position = UDim2.fromScale(0, 0),
+            Active = false,
+            Selectable = false,
+            ZIndex = button.ZIndex,
+        }, button)
+        corner(shine, config.Radius or 9)
+        shineGradient = make("UIGradient", {
+            Rotation = 16,
+            Offset = Vector2.new(-1, 0),
+            Color = ColorSequence.new(Color3.new(1, 1, 1)),
+            Transparency = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 1),
+                NumberSequenceKeypoint.new(0.36, 0.98),
+                NumberSequenceKeypoint.new(0.5, 0.48),
+                NumberSequenceKeypoint.new(0.64, 0.98),
+                NumberSequenceKeypoint.new(1, 1),
+            }),
+        }, shine)
+    end
+
+    local hovered = false
+    local pressed = false
+    local baseTransparency = surface.BackgroundTransparency
+    local hoverColor = config.HoverColor or baseColor:Lerp(theme.Accent, 0.085)
+
+    local function animateState()
+        local isActive = hovered or pressed
+        local targetColor = pressed
+            and baseColor:Lerp(theme.Accent2, 0.13)
+            or (hovered and hoverColor or baseColor)
+
+        if config.TintBackground ~= false then
+            tween(surface, pressed and 0.08 or 0.16, {
+                BackgroundColor3 = targetColor,
+                BackgroundTransparency = baseTransparency,
+            }, Enum.EasingStyle.Quad)
+        end
+
+        if outline and outline.Parent then
+            tween(outline, 0.16, {
+                Color = isActive and theme.Accent or theme.Stroke,
+                Transparency = pressed and 0.16 or (hovered and 0.26 or (tonumber(config.OutlineTransparency) or 0.58)),
+            }, Enum.EasingStyle.Sine)
+        end
+
+        if scaleObject and scaleObject.Parent then
+            local targetScale = pressed and (tonumber(config.PressScale) or 0.975)
+                or (hovered and (tonumber(config.HoverScale) or 1.012) or 1)
+            tween(scaleObject, pressed and 0.08 or 0.16, {
+                Scale = targetScale,
+            }, Enum.EasingStyle.Quad)
+        end
+
+        if config.AnimateGradient ~= false and glassGradient and glassGradient.Parent then
+            local targetOffset = pressed and Vector2.new(0.32, 0)
+                or (hovered and Vector2.new(0.18, 0) or baseGradientOffset)
+            tween(glassGradient, pressed and 0.24 or 0.3, {
+                Offset = targetOffset,
+            }, Enum.EasingStyle.Sine)
+        end
+
+        if shine and shine.Parent and shineGradient and shineGradient.Parent then
+            tween(shine, 0.16, {
+                BackgroundTransparency = pressed and 0.89 or (hovered and 0.92 or 0.96),
+            }, Enum.EasingStyle.Sine)
+            local offset = pressed and Vector2.new(1, 0)
+                or (hovered and Vector2.new(0.55, 0) or Vector2.new(-1, 0))
+            tween(shineGradient, pressed and 0.34 or 0.42, {
+                Offset = offset,
+            }, Enum.EasingStyle.Sine)
+        end
+    end
+
+    button.MouseEnter:Connect(function()
+        hovered = true
+        animateState()
+    end)
+
+    button.MouseLeave:Connect(function()
+        hovered = false
+        pressed = false
+        animateState()
+    end)
+
+    button.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            pressed = true
+            animateState()
+        end
+    end)
+
+    button.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            pressed = false
+            animateState()
+        end
+    end)
+
+    button.MouseButton1Up:Connect(function()
+        pressed = false
+        animateState()
+    end)
+
+    return {
+        Outline = outline,
+        Gradient = glassGradient,
+        Scale = scaleObject,
+        Shine = shine,
+    }
+end
+
 local function makeButton(parent, theme, label, height)
     local button = make("TextButton", {
         AutoButtonColor = false,
@@ -294,36 +440,28 @@ local function makeButton(parent, theme, label, height)
         Text = "",
     }, parent)
     corner(button, 9)
-    local outline = applyGlass(button, theme, {
+    local outline, glassGradient = applyGlass(button, theme, {
         BackgroundTransparency = 0.18,
         Tint = 0.07,
         StrokeTransparency = 0.48,
         Animated = false,
     })
     local buttonScale = make("UIScale", { Scale = 1 }, button)
+    addGlassButtonFX(button, theme, {
+        Outline = outline,
+        Gradient = glassGradient,
+        ScaleObject = buttonScale,
+        Shine = true,
+        OutlineTransparency = 0.48,
+        HoverScale = 1.018,
+        PressScale = 0.975,
+    })
 
     local caption = textLabel(button, label, 13, theme.Text, Enum.Font.GothamMedium)
+    caption.ZIndex = button.ZIndex + 2
     caption.Position = UDim2.fromOffset(12, 0)
     caption.Size = UDim2.new(1, -24, 1, 0)
 
-    button.MouseEnter:Connect(function()
-        tween(button, 0.16, { BackgroundColor3 = theme.Surface2:Lerp(theme.Accent, 0.12) })
-        tween(buttonScale, 0.16, { Scale = 1.015 })
-        outline.Transparency = 0.2
-        outline.Color = theme.Accent
-    end)
-    button.MouseLeave:Connect(function()
-        tween(button, 0.16, { BackgroundColor3 = theme.Surface2 })
-        tween(buttonScale, 0.16, { Scale = 1 })
-        outline.Transparency = 0.48
-        outline.Color = theme.Stroke
-    end)
-    button.MouseButton1Down:Connect(function()
-        tween(buttonScale, 0.08, { Scale = 0.975 })
-    end)
-    button.MouseButton1Up:Connect(function()
-        tween(buttonScale, 0.12, { Scale = 1.015 })
-    end)
     return button, caption
 end
 
@@ -473,6 +611,20 @@ function PhongUI:CreateWindow(options)
         Font = Enum.Font.GothamBold,
     }, topbar)
     corner(minimize, 7)
+    local minimizeOutline, minimizeGradient = applyGlass(minimize, theme, {
+        BackgroundTransparency = 0.18,
+        Tint = 0.08,
+        StrokeTransparency = 0.56,
+        Animated = false,
+    })
+    addGlassButtonFX(minimize, theme, {
+        Outline = minimizeOutline,
+        Gradient = minimizeGradient,
+        Shine = false,
+        HoverScale = 1.06,
+        PressScale = 0.92,
+        OutlineTransparency = 0.56,
+    })
 
     local close = make("TextButton", {
         Name = "Close",
@@ -486,6 +638,21 @@ function PhongUI:CreateWindow(options)
         Font = Enum.Font.GothamMedium,
     }, topbar)
     corner(close, 7)
+    local closeOutline, closeGradient = applyGlass(close, theme, {
+        BackgroundTransparency = 0.18,
+        Tint = 0.08,
+        StrokeTransparency = 0.56,
+        Animated = false,
+    })
+    addGlassButtonFX(close, theme, {
+        Outline = closeOutline,
+        Gradient = closeGradient,
+        Shine = false,
+        HoverColor = Color3.fromRGB(190, 65, 93),
+        HoverScale = 1.06,
+        PressScale = 0.92,
+        OutlineTransparency = 0.56,
+    })
 
     -- Floating restore icon shown while the main window is minimized.
     local miniIcon = make("TextButton", {
@@ -506,13 +673,23 @@ function PhongUI:CreateWindow(options)
     }, screen)
     corner(miniIcon, 17)
     local miniIconScale = make("UIScale", { Scale = 0.65 }, miniIcon)
-    applyGlass(miniIcon, theme, {
+    local miniOutline, miniGradient = applyGlass(miniIcon, theme, {
         BackgroundTransparency = 0.12,
         Tint = 0.14 * glassIntensity,
         StrokeTransparency = 0.18,
         Thickness = 1.35,
         Animated = glassAnimationEnabled,
         Speed = 6.5,
+    })
+    addGlassButtonFX(miniIcon, theme, {
+        Outline = miniOutline,
+        Gradient = miniGradient,
+        AnimateGradient = false,
+        Scale = false,
+        Shine = false,
+        HoverScale = 1.04,
+        PressScale = 0.96,
+        OutlineTransparency = 0.18,
     })
 
     local body = make("Frame", {
@@ -954,7 +1131,23 @@ function PhongUI:CreateWindow(options)
             Text = "",
         }, sidebar)
         corner(tabButton, 8)
+        local tabOutline, tabGradient = applyGlass(tabButton, theme, {
+            BackgroundTransparency = 0.2,
+            Tint = 0.055 * glassIntensity,
+            StrokeTransparency = 0.7,
+            Animated = false,
+        })
+        addGlassButtonFX(tabButton, theme, {
+            Outline = tabOutline,
+            Gradient = tabGradient,
+            TintBackground = false,
+            Shine = true,
+            OutlineTransparency = 0.7,
+            HoverScale = 1.012,
+            PressScale = 0.985,
+        })
         local tabText = textLabel(tabButton, tabName, 12, theme.Muted, Enum.Font.GothamMedium)
+        tabText.ZIndex = tabButton.ZIndex + 2
         tabText.Position = UDim2.fromOffset(10, 0)
         tabText.Size = UDim2.new(1, -18, 1, 0)
 
@@ -1060,7 +1253,7 @@ function PhongUI:CreateWindow(options)
                     LayoutOrder = 1 + #section:GetChildren(),
                 }, section)
                 corner(row, 9)
-                applyGlass(row, theme, {
+                local rowOutline, rowGradient = applyGlass(row, theme, {
                     BackgroundTransparency = 0.18,
                     Tint = 0.055 * glassIntensity,
                     StrokeTransparency = 0.72,
@@ -1092,7 +1285,19 @@ function PhongUI:CreateWindow(options)
                     BackgroundTransparency = 1,
                     Size = UDim2.fromScale(1, 1),
                     Text = "",
+                    ZIndex = row.ZIndex + 1,
                 }, row)
+                addGlassButtonFX(toggleButton, theme, {
+                    Surface = row,
+                    Outline = rowOutline,
+                    Gradient = rowGradient,
+                    AnimateGradient = false,
+                    Scale = false,
+                    Shine = false,
+                    OutlineTransparency = 0.72,
+                    HoverScale = 1,
+                    PressScale = 1,
+                })
 
                 local function setValue(nextValue, fireCallback)
                     value = nextValue == true
@@ -1223,7 +1428,7 @@ function PhongUI:CreateWindow(options)
                     Text = "",
                 }, holder)
                 corner(button, 9)
-                applyGlass(button, theme, {
+                local dropdownOutline, dropdownGradient = applyGlass(button, theme, {
                     BackgroundTransparency = 0.16,
                     Tint = 0.06 * glassIntensity,
                     StrokeTransparency = 0.65,
@@ -1231,17 +1436,29 @@ function PhongUI:CreateWindow(options)
                     AnimateStroke = false,
                     Speed = 11,
                 })
+                addGlassButtonFX(button, theme, {
+                    Outline = dropdownOutline,
+                    Gradient = dropdownGradient,
+                    AnimateGradient = false,
+                    Shine = true,
+                    OutlineTransparency = 0.65,
+                    HoverScale = 1.012,
+                    PressScale = 0.985,
+                })
                 local label = textLabel(button, tostring(control.Name or "Dropdown"), 12, theme.Text, Enum.Font.GothamMedium)
+                label.ZIndex = button.ZIndex + 2
                 label.Position = UDim2.fromOffset(11, 0)
                 label.Size = UDim2.new(0.5, -10, 1, 0)
                 local current = textLabel(button, tostring(selected or "Select"), 11, theme.Accent, Enum.Font.GothamMedium)
                 current.TextXAlignment = Enum.TextXAlignment.Right
                 current.Position = UDim2.new(0.5, 0, 0, 0)
                 current.Size = UDim2.new(0.5, -25, 1, 0)
+                current.ZIndex = button.ZIndex + 2
                 local arrow = textLabel(button, "⌄", 16, theme.Muted)
                 arrow.TextXAlignment = Enum.TextXAlignment.Center
                 arrow.Position = UDim2.new(1, -25, 0, 0)
                 arrow.Size = UDim2.fromOffset(18, 38)
+                arrow.ZIndex = button.ZIndex + 2
 
                 local choices = make("Frame", {
                     Position = UDim2.fromOffset(0, 43),
@@ -1290,6 +1507,20 @@ function PhongUI:CreateWindow(options)
                         LayoutOrder = index,
                     }, choices)
                     corner(choice, 6)
+                    local choiceOutline, choiceGradient = applyGlass(choice, theme, {
+                        BackgroundTransparency = 0.16,
+                        Tint = 0.045,
+                        StrokeTransparency = 0.72,
+                        Animated = false,
+                    })
+                    addGlassButtonFX(choice, theme, {
+                        Outline = choiceOutline,
+                        Gradient = choiceGradient,
+                        Shine = false,
+                        OutlineTransparency = 0.72,
+                        HoverScale = 1.008,
+                        PressScale = 0.985,
+                    })
                     choice.MouseButton1Click:Connect(function() choose(option) end)
                 end
 
@@ -1340,7 +1571,7 @@ function PhongUI:CreateWindow(options)
                     Size = UDim2.new(1, 0, 0, compactHeight),
                 }, holder)
                 corner(header, 9)
-                applyGlass(header, theme, {
+                local selectionHeaderOutline, selectionHeaderGradient = applyGlass(header, theme, {
                     BackgroundTransparency = 0.14,
                     Tint = 0.08 * glassIntensity,
                     StrokeTransparency = 0.58,
@@ -1373,6 +1604,17 @@ function PhongUI:CreateWindow(options)
                     Font = Enum.Font.GothamMedium,
                 }, header)
                 corner(arrowButton, 8)
+                addGlassButtonFX(arrowButton, theme, {
+                    Surface = header,
+                    Outline = selectionHeaderOutline,
+                    Gradient = selectionHeaderGradient,
+                    AnimateGradient = false,
+                    Scale = false,
+                    Shine = false,
+                    OutlineTransparency = 0.58,
+                    HoverScale = 1,
+                    PressScale = 1,
+                })
 
                 local panel = make("Frame", {
                     Name = "OptionsPanel",
@@ -1493,7 +1735,21 @@ function PhongUI:CreateWindow(options)
                         LayoutOrder = index,
                     }, scrolling)
                     corner(optionButton, 7)
-                    local optionOutline = stroke(optionButton, theme.Stroke, 0.78, 1)
+                    local optionOutline, optionGradient = applyGlass(optionButton, theme, {
+                        BackgroundTransparency = 0.16,
+                        Tint = 0.035,
+                        StrokeTransparency = 0.78,
+                        Animated = false,
+                    })
+                    addGlassButtonFX(optionButton, theme, {
+                        Outline = optionOutline,
+                        Gradient = optionGradient,
+                        TintBackground = false,
+                        Shine = false,
+                        OutlineTransparency = 0.78,
+                        HoverScale = 1.008,
+                        PressScale = 0.985,
+                    })
 
                     local optionLabel = textLabel(optionButton, tostring(option), 11, theme.Muted, Enum.Font.Gotham)
                     optionLabel.Position = UDim2.fromOffset(10, 0)
@@ -1745,7 +2001,7 @@ function PhongUI:CreateWindow(options)
 end
 
 function PhongUI:GetVersion()
-    return "1.9.3-AuroraCrystal"
+    return "1.10-AuroraCrystal-GlassFX"
 end
 
 function PhongUI:GetThemes()
