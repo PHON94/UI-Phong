@@ -11,6 +11,8 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
+
+    OpeningAnimation  = true, -- Bật hiệu ứng mở menu
 })
 
 -- SERVICES
