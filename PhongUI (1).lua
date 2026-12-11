@@ -1,6 +1,7 @@
 --[[
-    PhongUI Aurora Crystal v1.16
+    PhongUI Aurora Crystal v1.17
     UI-only library for Roblox Studio experiences you own or are authorized to develop.
+    v1.17: Adds per-wave tab batch sizing during the cinematic intro (e.g. 3 tabs, then 5).
     v1.16: Deploys tab groups visibly during the cinematic intro and tracks live tab progress.
     v1.14: Adds a metallic-gold action row with a right-aligned pill Click button and reactive lighting.
     v1.8: Enhances Aurora colors, animated glass reflections, glowing borders, and subtle sparkles.
@@ -17,6 +18,8 @@
                LiquidGlass = true,
                AuroraAnimation = true,
                OpeningAnimation = true,
+               TabBatchSizes = {3, 5, 4}, -- Wave 1: 3 tabs; wave 2: 5; wave 3: 4
+               TabBatchDelay = 0.62,
                GlassIntensity = 0.9,
                GlassTransparency = 0.1,
            })
@@ -1214,9 +1217,46 @@ function PhongUI:CreateWindow(options)
     local tabStagingEnabled = options.TabStaggeredLoading ~= false and options.OpeningAnimation ~= false
     local tabDeploymentStarted = false
     local tabDeploymentToken = 0
-    local tabBatchSize = math.clamp(math.floor(tonumber(options.TabBatchSize) or 4), 3, 5)
+
+    -- TabBatchSizes configures each deployment wave independently, in order.
+    -- Example: {3, 5, 4} means wave 1 deploys 3 tabs, wave 2 deploys 5,
+    -- wave 3 deploys 4; later waves use TabBatchSize (or the default of 4).
+    -- Legacy TabBatchSize remains supported as a fixed size for every wave.
+    local tabBatchSizeFallback = math.clamp(math.floor(tonumber(options.TabBatchSize) or 4), 3, 5)
+    local tabBatchSizeSequence = {}
+    local hasCustomTabBatchSizes = type(options.TabBatchSizes) == "table"
+        and #options.TabBatchSizes > 0
+
+    if hasCustomTabBatchSizes then
+        for _, requestedSize in ipairs(options.TabBatchSizes) do
+            local numericSize = tonumber(requestedSize)
+            if numericSize then
+                table.insert(tabBatchSizeSequence, math.clamp(math.floor(numericSize), 3, 5))
+            end
+        end
+        hasCustomTabBatchSizes = #tabBatchSizeSequence > 0
+    end
+
+    local legacyFixedBatchSize = nil
+    if not hasCustomTabBatchSizes and options.TabBatchSize ~= nil then
+        legacyFixedBatchSize = tabBatchSizeFallback
+    end
+
     local tabBatchDelay = math.clamp(tonumber(options.TabBatchDelay) or 0.62, 0.25, 1.5)
     local tabRevealStagger = math.clamp(tonumber(options.TabRevealStagger) or 0.085, 0.025, 0.18)
+
+    local function getTabBatchSize(waveNumber)
+        if hasCustomTabBatchSizes and tabBatchSizeSequence[waveNumber] then
+            return tabBatchSizeSequence[waveNumber]
+        end
+        if legacyFixedBatchSize then
+            return legacyFixedBatchSize
+        end
+        -- Default cinematic rhythm: 3 tabs first, then 5, then 4 per later wave.
+        if not hasCustomTabBatchSizes and waveNumber == 1 then return 3 end
+        if not hasCustomTabBatchSizes and waveNumber == 2 then return 5 end
+        return tabBatchSizeFallback
+    end
     local tabBootInfo = nil
     local tabBootProgressFill = nil
 
@@ -1280,39 +1320,52 @@ function PhongUI:CreateWindow(options)
             return
         end
 
-        local groupCount = math.ceil(totalTabs / tabBatchSize)
-        -- Fit all groups into the intro's deployment window. Configured delay is
-        -- treated as a maximum; large menus automatically use tighter group timing.
+        -- Build the exact wave plan first because each wave may have a different
+        -- tab count. Any unconfigured waves fall back to TabBatchSize (default 4).
+        local deploymentWaves = {}
+        local nextTabIndex = 1
+        while nextTabIndex <= totalTabs do
+            local waveNumber = #deploymentWaves + 1
+            local waveSize = getTabBatchSize(waveNumber)
+            local lastIndex = math.min(nextTabIndex + waveSize - 1, totalTabs)
+            table.insert(deploymentWaves, {
+                First = nextTabIndex,
+                Last = lastIndex,
+                Count = lastIndex - nextTabIndex + 1,
+            })
+            nextTabIndex = lastIndex + 1
+        end
+
+        local groupCount = #deploymentWaves
+        -- Fit all waves into the intro deployment window. The configured delay is
+        -- a maximum; menus with many waves automatically tighten the cadence.
         local groupInterval = math.min(tabBatchDelay, 2.5 / math.max(1, groupCount - 1))
         groupInterval = math.max(0.18, groupInterval)
         local motionDuration = math.clamp(groupInterval * 0.72, 0.16, 0.34)
-        local itemStagger = math.min(
-            tabRevealStagger,
-            math.max(0.012, (groupInterval - motionDuration) / math.max(1, tabBatchSize - 1))
-        )
 
         task.spawn(function()
-            local index = 1
-            local groupNumber = 0
-            while not window.Destroyed and token == tabDeploymentToken and index <= totalTabs do
-                groupNumber = groupNumber + 1
-                local lastIndex = math.min(index + tabBatchSize - 1, totalTabs)
+            for groupNumber, wave in ipairs(deploymentWaves) do
+                if window.Destroyed or token ~= tabDeploymentToken then break end
+
+                local itemStagger = math.min(
+                    tabRevealStagger,
+                    math.max(0.012, (groupInterval - motionDuration) / math.max(1, wave.Count - 1))
+                )
                 if tabBootInfo and tabBootInfo.Parent then
                     tabBootInfo.Text = string.format(
                         "DEPLOYING TAB GROUP %02d/%02d  /  %02d OF %02d",
-                        groupNumber, groupCount, lastIndex, totalTabs
+                        groupNumber, groupCount, wave.Last, totalTabs
                     )
                 end
-                for tabIndex = index, lastIndex do
-                    revealTab(window.Tabs[tabIndex], (tabIndex - index) * itemStagger, motionDuration)
+                for tabIndex = wave.First, wave.Last do
+                    revealTab(window.Tabs[tabIndex], (tabIndex - wave.First) * itemStagger, motionDuration)
                 end
                 if tabBootProgressFill and tabBootProgressFill.Parent then
                     tween(tabBootProgressFill, math.min(0.3, groupInterval), {
-                        Size = UDim2.new(lastIndex / totalTabs, 0, 1, 0),
+                        Size = UDim2.new(wave.Last / totalTabs, 0, 1, 0),
                     }, Enum.EasingStyle.Quint)
                 end
-                index = lastIndex + 1
-                if index <= totalTabs then task.wait(groupInterval) end
+                if groupNumber < groupCount then task.wait(groupInterval) end
             end
             if token == tabDeploymentToken and tabBootInfo and tabBootInfo.Parent then
                 tabBootInfo.Text = string.format("TAB DEPLOYMENT COMPLETE  /  %02d MODULES", totalTabs)
@@ -3169,7 +3222,7 @@ function PhongUI:CreateWindow(options)
 end
 
 function PhongUI:GetVersion()
-    return "1.16-AuroraCrystal-CinematicTabDeployment"
+    return "1.17-AuroraCrystal-CustomTabBatches"
 end
 
 function PhongUI:GetThemes()
