@@ -1,7 +1,7 @@
 --[[
-    PhongUI Aurora Crystal v1.12
+    PhongUI Aurora Crystal v1.14
     UI-only library for Roblox Studio experiences you own or are authorized to develop.
-    v1.12: Adds a longer Aurora Core boot sequence with precision reticle, layered scans, and staged HUD deployment.
+    v1.14: Adds a metallic-gold action row with a right-aligned pill Click button and reactive lighting.
     v1.8: Enhances Aurora colors, animated glass reflections, glowing borders, and subtle sparkles.
           Preserves draggable window, minimized icon, and scrollable tab sidebar.
 
@@ -105,13 +105,58 @@ local function padding(parent, left, right, top, bottom)
     }, parent)
 end
 
+-- Keep one active tween per object/property. This prevents rapid hover, click,
+-- tab, and dropdown interactions from stacking conflicting animations.
+local activePropertyTweens = setmetatable({}, { __mode = "k" })
+
 local function tween(object, duration, properties, style, direction)
+    if not object or not object.Parent then
+        return nil
+    end
+
+    local channels = activePropertyTweens[object]
+    if not channels then
+        channels = {}
+        activePropertyTweens[object] = channels
+    end
+
+    local cancelled = {}
+    for property in pairs(properties or {}) do
+        local previous = channels[property]
+        if previous and not cancelled[previous] then
+            cancelled[previous] = true
+            pcall(function()
+                previous:Cancel()
+            end)
+        end
+    end
+
     local info = TweenInfo.new(
         duration or 0.2,
         style or Enum.EasingStyle.Quint,
         direction or Enum.EasingDirection.Out
     )
     local animation = TweenService:Create(object, info, properties)
+    for property in pairs(properties or {}) do
+        channels[property] = animation
+    end
+
+    local completedConnection
+    completedConnection = animation.Completed:Connect(function()
+        for property in pairs(properties or {}) do
+            if channels[property] == animation then
+                channels[property] = nil
+            end
+        end
+        if next(channels) == nil then
+            activePropertyTweens[object] = nil
+        end
+        if completedConnection then
+            completedConnection:Disconnect()
+            completedConnection = nil
+        end
+    end)
+
     animation:Play()
     return animation
 end
@@ -137,26 +182,31 @@ local function applyGlass(parent, theme, config)
     local baseColor = parent.BackgroundColor3
     local tint = math.clamp(tonumber(config.Tint) or 0.08, 0, 0.3)
     local animated = config.Animated ~= false
+    local baseRotation = tonumber(config.Rotation) or 22
 
     if config.BackgroundTransparency ~= nil then
         parent.BackgroundTransparency = config.BackgroundTransparency
     end
 
+    -- Multi-stop color wash gives the surface depth without pretending to be
+    -- a real refraction shader. The moving gradient is deliberately slow.
     local gradient = make("UIGradient", {
         Color = ColorSequence.new({
-            ColorSequenceKeypoint.new(0, baseColor:Lerp(theme.Accent, tint)),
-            ColorSequenceKeypoint.new(0.5, baseColor:Lerp(theme.Surface, tint * 0.2)),
-            ColorSequenceKeypoint.new(1, baseColor:Lerp(theme.Accent2, tint)),
+            ColorSequenceKeypoint.new(0, baseColor:Lerp(theme.Accent, math.min(tint * 1.45, 0.38))),
+            ColorSequenceKeypoint.new(0.22, baseColor:Lerp(Color3.fromRGB(238, 248, 255), tint * 0.34)),
+            ColorSequenceKeypoint.new(0.5, baseColor:Lerp(theme.Surface, tint * 0.12)),
+            ColorSequenceKeypoint.new(0.78, baseColor:Lerp(theme.Accent2, math.min(tint * 1.35, 0.36))),
+            ColorSequenceKeypoint.new(1, baseColor:Lerp(theme.Accent, tint * 0.82)),
         }),
-        Rotation = tonumber(config.Rotation) or 22,
-        Offset = Vector2.new(-0.28, 0),
+        Rotation = baseRotation,
+        Offset = Vector2.new(-0.38, 0),
     }, parent)
 
     if animated then
-        loopTween(gradient, tonumber(config.Speed) or 9, {
-            Offset = Vector2.new(0.28, 0),
-            Rotation = (tonumber(config.Rotation) or 22) + 18,
-        })
+        loopTween(gradient, tonumber(config.Speed) or 11, {
+            Offset = Vector2.new(0.38, 0),
+            Rotation = baseRotation + 24,
+        }, Enum.EasingStyle.Sine)
     end
 
     local outline = stroke(
@@ -166,14 +216,79 @@ local function applyGlass(parent, theme, config)
         tonumber(config.Thickness) or 1
     )
 
+    -- Fine inner rim creates the crisp polished edge seen on layered glass.
+    local innerRim = stroke(
+        parent,
+        config.RimColor or Color3.fromRGB(225, 245, 255),
+        tonumber(config.RimTransparency) or 0.84,
+        tonumber(config.RimThickness) or 0.65
+    )
+
+    -- A very thin top reflection and lower color bounce add a glass highlight
+    -- while keeping text and controls fully legible.
+    local topReflection = make("Frame", {
+        Name = "GlassSpecularTop",
+        Position = UDim2.fromOffset(7, 1),
+        Size = UDim2.new(1, -14, 0, 1),
+        BackgroundColor3 = Color3.fromRGB(245, 252, 255),
+        BackgroundTransparency = 0.2,
+        BorderSizePixel = 0,
+        Active = false,
+        Selectable = false,
+        ZIndex = parent.ZIndex,
+    }, parent)
+    corner(topReflection, 2)
+    make("UIGradient", {
+        Color = ColorSequence.new({
+            ColorSequenceKeypoint.new(0, theme.Accent2),
+            ColorSequenceKeypoint.new(0.5, Color3.fromRGB(250, 254, 255)),
+            ColorSequenceKeypoint.new(1, theme.Accent),
+        }),
+        Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 0.72),
+            NumberSequenceKeypoint.new(0.5, 0.12),
+            NumberSequenceKeypoint.new(1, 0.72),
+        }),
+        Rotation = 0,
+    }, topReflection)
+
+    local bottomReflection = make("Frame", {
+        Name = "GlassSpecularBottom",
+        AnchorPoint = Vector2.new(0, 1),
+        Position = UDim2.new(0, 9, 1, -1),
+        Size = UDim2.new(1, -18, 0, 1),
+        BackgroundColor3 = theme.Accent2,
+        BackgroundTransparency = 0.52,
+        BorderSizePixel = 0,
+        Active = false,
+        Selectable = false,
+        ZIndex = parent.ZIndex,
+    }, parent)
+    corner(bottomReflection, 2)
+    make("UIGradient", {
+        Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 1),
+            NumberSequenceKeypoint.new(0.5, 0.28),
+            NumberSequenceKeypoint.new(1, 1),
+        }),
+        Rotation = 0,
+    }, bottomReflection)
+
     if animated and config.AnimateStroke ~= false then
-        loopTween(outline, tonumber(config.StrokeSpeed) or 3.8, {
+        loopTween(outline, tonumber(config.StrokeSpeed) or 5.2, {
             Color = theme.Accent2,
-            Transparency = math.clamp((tonumber(config.StrokeTransparency) or 0.42) - 0.12, 0, 1),
-        })
+            Transparency = math.clamp((tonumber(config.StrokeTransparency) or 0.42) - 0.16, 0, 1),
+        }, Enum.EasingStyle.Sine)
     end
 
-    return outline, gradient
+    if animated and config.AnimateRim == true then
+        loopTween(innerRim, tonumber(config.RimSpeed) or 6.8, {
+            Color = theme.Accent,
+            Transparency = math.clamp((tonumber(config.RimTransparency) or 0.84) - 0.12, 0, 1),
+        }, Enum.EasingStyle.Sine)
+    end
+
+    return outline, gradient, innerRim
 end
 
 local function textLabel(parent, text, size, color, font)
@@ -220,27 +335,59 @@ local function addGlassSweep(parent, animated)
         BackgroundColor3 = Color3.new(1, 1, 1),
         BackgroundTransparency = 0,
         BorderSizePixel = 0,
+        Active = false,
+        Selectable = false,
         ZIndex = 1,
     }, parent)
 
     make("UIGradient", {
-        Color = ColorSequence.new(Color3.new(1, 1, 1)),
+        Color = ColorSequence.new({
+            ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)),
+            ColorSequenceKeypoint.new(0.5, Color3.fromRGB(220, 248, 255)),
+            ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 255, 255)),
+        }),
         Transparency = NumberSequence.new({
             NumberSequenceKeypoint.new(0, 1),
-            NumberSequenceKeypoint.new(0.3, 0.97),
-            NumberSequenceKeypoint.new(0.5, 0.72),
-            NumberSequenceKeypoint.new(0.7, 0.97),
+            NumberSequenceKeypoint.new(0.28, 0.97),
+            NumberSequenceKeypoint.new(0.5, 0.64),
+            NumberSequenceKeypoint.new(0.72, 0.97),
             NumberSequenceKeypoint.new(1, 1),
         }),
         Rotation = 0,
     }, sweep)
 
+    local edgeSweep = make("Frame", {
+        Name = "LiquidGlassEdgeSweep",
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(-0.55, 0, 0.5, 0),
+        Size = UDim2.new(0.075, 0, 1.18, 0),
+        Rotation = 16,
+        BackgroundColor3 = Color3.fromRGB(180, 244, 255),
+        BackgroundTransparency = 0.18,
+        BorderSizePixel = 0,
+        Active = false,
+        Selectable = false,
+        ZIndex = 1,
+    }, parent)
+    make("UIGradient", {
+        Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 1),
+            NumberSequenceKeypoint.new(0.5, 0.12),
+            NumberSequenceKeypoint.new(1, 1),
+        }),
+        Rotation = 0,
+    }, edgeSweep)
+
     if animated then
-        loopTween(sweep, 8.5, {
+        loopTween(sweep, 9.4, {
             Position = UDim2.new(1.38, 0, 0.5, 0),
-        })
+        }, Enum.EasingStyle.Sine)
+        loopTween(edgeSweep, 11.8, {
+            Position = UDim2.new(1.55, 0, 0.5, 0),
+        }, Enum.EasingStyle.Sine)
     else
         sweep.Visible = false
+        edgeSweep.Visible = false
     end
 
     return sweep
@@ -301,6 +448,10 @@ local function addGlassButtonFX(button, theme, config)
     if not outline then
         outline = stroke(surface, theme.Stroke, 0.58, 1)
     end
+    local glow = config.GlowObject
+    if not glow and config.Glow ~= false then
+        glow = stroke(surface, theme.Accent, 0.88, 2)
+    end
 
     local glassGradient = config.Gradient or surface:FindFirstChildOfClass("UIGradient")
     local baseGradientOffset = glassGradient and glassGradient.Offset or Vector2.new(0, 0)
@@ -316,77 +467,144 @@ local function addGlassButtonFX(button, theme, config)
         shine = make("Frame", {
             Name = "GlassInteractionSheen",
             BackgroundColor3 = Color3.new(1, 1, 1),
-            BackgroundTransparency = 0.94,
+            BackgroundTransparency = 0.95,
             BorderSizePixel = 0,
             Size = UDim2.fromScale(1, 1),
             Position = UDim2.fromScale(0, 0),
             Active = false,
             Selectable = false,
-            ZIndex = button.ZIndex,
+            ZIndex = button.ZIndex + 1,
         }, button)
         corner(shine, config.Radius or 9)
         shineGradient = make("UIGradient", {
             Rotation = 16,
             Offset = Vector2.new(-1, 0),
-            Color = ColorSequence.new(Color3.new(1, 1, 1)),
+            Color = ColorSequence.new({
+                ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)),
+                ColorSequenceKeypoint.new(0.5, theme.Accent),
+                ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 255, 255)),
+            }),
             Transparency = NumberSequence.new({
                 NumberSequenceKeypoint.new(0, 1),
-                NumberSequenceKeypoint.new(0.36, 0.98),
-                NumberSequenceKeypoint.new(0.5, 0.48),
-                NumberSequenceKeypoint.new(0.64, 0.98),
+                NumberSequenceKeypoint.new(0.36, 0.96),
+                NumberSequenceKeypoint.new(0.5, 0.36),
+                NumberSequenceKeypoint.new(0.64, 0.96),
                 NumberSequenceKeypoint.new(1, 1),
             }),
         }, shine)
     end
 
+    local rippleClip
+    if config.Ripple ~= false and config.Shine ~= false then
+        rippleClip = make("Frame", {
+            Name = "GlassRippleClip",
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            Size = UDim2.fromScale(1, 1),
+            ClipsDescendants = true,
+            Active = false,
+            Selectable = false,
+            ZIndex = button.ZIndex,
+        }, button)
+        corner(rippleClip, config.Radius or 9)
+    end
+
     local hovered = false
     local pressed = false
     local baseTransparency = surface.BackgroundTransparency
-    local hoverColor = config.HoverColor or baseColor:Lerp(theme.Accent, 0.085)
+    local hoverColor = config.HoverColor or baseColor:Lerp(theme.Accent, 0.13)
+
+    local function playRipple(input)
+        if not rippleClip or not rippleClip.Parent then return end
+        local point
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            point = UserInputService:GetMouseLocation()
+        else
+            point = Vector2.new(input.Position.X, input.Position.Y)
+        end
+        local absolute = button.AbsolutePosition
+        local localPoint = point - absolute
+        local bounds = button.AbsoluteSize
+        local diameter = math.max(bounds.X, bounds.Y) * 1.75
+        local ripple = make("Frame", {
+            Name = "GlassClickRipple",
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromOffset(localPoint.X, localPoint.Y),
+            Size = UDim2.fromOffset(0, 0),
+            BackgroundColor3 = theme.Accent,
+            BackgroundTransparency = 0.66,
+            BorderSizePixel = 0,
+            Active = false,
+            Selectable = false,
+            ZIndex = rippleClip.ZIndex + 1,
+        }, rippleClip)
+        corner(ripple, 99)
+        make("UIGradient", {
+            Color = ColorSequence.new(theme.Accent, theme.Accent2),
+            Rotation = 25,
+        }, ripple)
+        tween(ripple, 0.48, {
+            Size = UDim2.fromOffset(diameter, diameter),
+            BackgroundTransparency = 1,
+        }, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+        task.delay(0.52, function()
+            if ripple and ripple.Parent then
+                ripple:Destroy()
+            end
+        end)
+    end
 
     local function animateState()
         local isActive = hovered or pressed
         local targetColor = pressed
-            and baseColor:Lerp(theme.Accent2, 0.13)
+            and baseColor:Lerp(theme.Accent2, 0.18)
             or (hovered and hoverColor or baseColor)
 
         if config.TintBackground ~= false then
-            tween(surface, pressed and 0.08 or 0.16, {
+            tween(surface, pressed and 0.09 or 0.2, {
                 BackgroundColor3 = targetColor,
                 BackgroundTransparency = baseTransparency,
-            }, Enum.EasingStyle.Quad)
+            }, Enum.EasingStyle.Sine)
         end
 
         if outline and outline.Parent then
-            tween(outline, 0.16, {
+            tween(outline, 0.2, {
                 Color = isActive and theme.Accent or theme.Stroke,
-                Transparency = pressed and 0.16 or (hovered and 0.26 or (tonumber(config.OutlineTransparency) or 0.58)),
+                Transparency = pressed and 0.12 or (hovered and 0.2 or (tonumber(config.OutlineTransparency) or 0.58)),
+            }, Enum.EasingStyle.Sine)
+        end
+
+        if glow and glow.Parent then
+            tween(glow, 0.24, {
+                Color = hovered and theme.Accent or theme.Accent2,
+                Transparency = pressed and 0.5 or (hovered and 0.68 or 0.9),
+                Thickness = pressed and 2.8 or (hovered and 2.3 or 1.5),
             }, Enum.EasingStyle.Sine)
         end
 
         if scaleObject and scaleObject.Parent then
-            local targetScale = pressed and (tonumber(config.PressScale) or 0.975)
-                or (hovered and (tonumber(config.HoverScale) or 1.012) or 1)
-            tween(scaleObject, pressed and 0.08 or 0.16, {
+            local targetScale = pressed and (tonumber(config.PressScale) or 0.968)
+                or (hovered and (tonumber(config.HoverScale) or 1.02) or 1)
+            tween(scaleObject, pressed and 0.09 or 0.2, {
                 Scale = targetScale,
-            }, Enum.EasingStyle.Quad)
+            }, pressed and Enum.EasingStyle.Quad or Enum.EasingStyle.Back)
         end
 
         if config.AnimateGradient ~= false and glassGradient and glassGradient.Parent then
-            local targetOffset = pressed and Vector2.new(0.32, 0)
-                or (hovered and Vector2.new(0.18, 0) or baseGradientOffset)
-            tween(glassGradient, pressed and 0.24 or 0.3, {
+            local targetOffset = pressed and Vector2.new(0.38, 0)
+                or (hovered and Vector2.new(0.25, 0) or baseGradientOffset)
+            tween(glassGradient, pressed and 0.22 or 0.34, {
                 Offset = targetOffset,
             }, Enum.EasingStyle.Sine)
         end
 
         if shine and shine.Parent and shineGradient and shineGradient.Parent then
-            tween(shine, 0.16, {
-                BackgroundTransparency = pressed and 0.89 or (hovered and 0.92 or 0.96),
+            tween(shine, 0.2, {
+                BackgroundTransparency = pressed and 0.84 or (hovered and 0.88 or 0.96),
             }, Enum.EasingStyle.Sine)
             local offset = pressed and Vector2.new(1, 0)
-                or (hovered and Vector2.new(0.55, 0) or Vector2.new(-1, 0))
-            tween(shineGradient, pressed and 0.34 or 0.42, {
+                or (hovered and Vector2.new(0.78, 0) or Vector2.new(-1, 0))
+            tween(shineGradient, pressed and 0.34 or 0.5, {
                 Offset = offset,
             }, Enum.EasingStyle.Sine)
         end
@@ -407,6 +625,7 @@ local function addGlassButtonFX(button, theme, config)
         if input.UserInputType == Enum.UserInputType.MouseButton1
             or input.UserInputType == Enum.UserInputType.Touch then
             pressed = true
+            playRipple(input)
             animateState()
         end
     end)
@@ -426,9 +645,11 @@ local function addGlassButtonFX(button, theme, config)
 
     return {
         Outline = outline,
+        Glow = glow,
         Gradient = glassGradient,
         Scale = scaleObject,
         Shine = shine,
+        RippleClip = rippleClip,
     }
 end
 
@@ -464,6 +685,232 @@ local function makeButton(parent, theme, label, height)
     caption.Size = UDim2.new(1, -24, 1, 0)
 
     return button, caption
+end
+
+-- Premium gold action row inspired by the compact label + pill-button layout.
+-- This is separate from CreateButton so existing button layouts remain unchanged.
+local function makeGoldActionRow(parent, theme, control)
+    control = control or {}
+
+    local rowHeight = math.clamp(tonumber(control.Height) or 48, 36, 68)
+    local buttonWidth = math.clamp(tonumber(control.ButtonWidth) or 122, 88, 180)
+    local availableWidth = parent.AbsoluteSize.X
+    if availableWidth > 0 then
+        buttonWidth = math.min(buttonWidth, math.max(88, math.floor(availableWidth * 0.34)))
+    end
+    local buttonHeight = math.clamp(tonumber(control.ButtonHeight) or 36, 26, rowHeight - 8)
+    local radius = math.floor(buttonHeight * 0.48)
+
+    local row = make("Frame", {
+        Name = "GoldActionRow",
+        BackgroundColor3 = theme.Surface2,
+        BackgroundTransparency = 0.12,
+        BorderSizePixel = 0,
+        Size = UDim2.new(1, 0, 0, rowHeight),
+        ClipsDescendants = true,
+    }, parent)
+    corner(row, 9)
+    applyGlass(row, theme, {
+        BackgroundTransparency = 0.12,
+        Tint = 0.035,
+        StrokeTransparency = 0.76,
+        Thickness = 0.9,
+        RimTransparency = 0.9,
+        Animated = false,
+        AnimateStroke = false,
+    })
+
+    local label = textLabel(
+        row,
+        tostring(control.Name or "Action"),
+        math.clamp(tonumber(control.TextSize) or 12, 10, 16),
+        control.LabelColor or theme.Text,
+        Enum.Font.GothamBold
+    )
+    label.Name = "ActionLabel"
+    label.Position = UDim2.fromOffset(13, 0)
+    label.Size = UDim2.new(1, -(buttonWidth + 34), 1, 0)
+    label.ZIndex = row.ZIndex + 2
+
+    local buttonShadow = make("Frame", {
+        Name = "GoldActionShadow",
+        AnchorPoint = Vector2.new(1, 0.5),
+        Position = UDim2.new(1, -8, 0.5, 2),
+        Size = UDim2.fromOffset(buttonWidth, buttonHeight),
+        BackgroundColor3 = Color3.fromRGB(91, 66, 29),
+        BackgroundTransparency = 0.3,
+        BorderSizePixel = 0,
+        ZIndex = row.ZIndex + 1,
+        Active = false,
+        Selectable = false,
+    }, row)
+    corner(buttonShadow, radius)
+
+    local button = make("TextButton", {
+        Name = "GoldClickButton",
+        AnchorPoint = Vector2.new(1, 0.5),
+        Position = UDim2.new(1, -8, 0.5, -1),
+        Size = UDim2.fromOffset(buttonWidth, buttonHeight),
+        BackgroundColor3 = Color3.fromRGB(213, 181, 111),
+        BorderSizePixel = 0,
+        AutoButtonColor = false,
+        Text = "",
+        ZIndex = row.ZIndex + 2,
+        Active = control.Disabled ~= true,
+        Selectable = control.Disabled ~= true,
+    }, row)
+    corner(button, radius)
+
+    local goldGradient = make("UIGradient", {
+        Rotation = 90,
+        Offset = Vector2.new(0, 0),
+        Color = ColorSequence.new({
+            ColorSequenceKeypoint.new(0, Color3.fromRGB(246, 226, 177)),
+            ColorSequenceKeypoint.new(0.2, Color3.fromRGB(226, 201, 143)),
+            ColorSequenceKeypoint.new(0.52, Color3.fromRGB(190, 157, 91)),
+            ColorSequenceKeypoint.new(0.78, Color3.fromRGB(221, 194, 130)),
+            ColorSequenceKeypoint.new(1, Color3.fromRGB(171, 135, 68)),
+        }),
+    }, button)
+
+    local buttonOutline = stroke(button, Color3.fromRGB(255, 232, 177), 0.22, 1.15)
+    local innerOutline = stroke(button, Color3.fromRGB(126, 94, 43), 0.68, 0.65)
+    innerOutline.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+
+    local topHighlight = make("Frame", {
+        Name = "GoldSpecularHighlight",
+        Position = UDim2.fromOffset(5, 2),
+        Size = UDim2.new(1, -10, 0, math.max(5, math.floor(buttonHeight * 0.27))),
+        BackgroundColor3 = Color3.fromRGB(255, 249, 222),
+        BackgroundTransparency = 0.58,
+        BorderSizePixel = 0,
+        ZIndex = button.ZIndex + 1,
+        Active = false,
+        Selectable = false,
+    }, button)
+    corner(topHighlight, math.max(4, radius - 3))
+    make("UIGradient", {
+        Rotation = 0,
+        Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 0.25),
+            NumberSequenceKeypoint.new(0.5, 0.58),
+            NumberSequenceKeypoint.new(1, 1),
+        }),
+    }, topHighlight)
+
+    local sheen = make("Frame", {
+        Name = "GoldActionSheen",
+        BackgroundColor3 = Color3.fromRGB(255, 255, 255),
+        BackgroundTransparency = 0.92,
+        BorderSizePixel = 0,
+        Size = UDim2.new(0.42, 0, 1.35, 0),
+        Position = UDim2.new(-0.5, 0, -0.16, 0),
+        Rotation = 14,
+        ZIndex = button.ZIndex + 2,
+        Active = false,
+        Selectable = false,
+    }, button)
+    corner(sheen, radius)
+    local sheenGradient = make("UIGradient", {
+        Rotation = 0,
+        Color = ColorSequence.new(Color3.new(1, 1, 1)),
+        Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 1),
+            NumberSequenceKeypoint.new(0.5, 0.34),
+            NumberSequenceKeypoint.new(1, 1),
+        }),
+    }, sheen)
+
+    local caption = textLabel(
+        button,
+        tostring(control.ButtonText or control.ActionText or "Click"),
+        math.clamp(tonumber(control.ButtonTextSize) or 13, 10, 16),
+        Color3.fromRGB(76, 58, 27),
+        Enum.Font.GothamBlack
+    )
+    caption.Name = "GoldActionCaption"
+    caption.TextXAlignment = Enum.TextXAlignment.Center
+    caption.Size = UDim2.fromScale(1, 1)
+    caption.ZIndex = button.ZIndex + 3
+
+    local buttonScale = make("UIScale", { Scale = 1 }, button)
+    local glow = stroke(button, Color3.fromRGB(255, 215, 132), 0.82, 2)
+    glow.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+
+    local hovered = false
+    local pressed = false
+    local disabled = control.Disabled == true
+
+    local function updateButtonState()
+        if disabled or not button.Parent then return end
+        local isActive = hovered or pressed
+        tween(buttonScale, pressed and 0.08 or 0.18, {
+            Scale = pressed and 0.955 or (hovered and 1.035 or 1),
+        }, pressed and Enum.EasingStyle.Quad or Enum.EasingStyle.Back)
+        tween(buttonOutline, 0.18, {
+            Transparency = pressed and 0.08 or (hovered and 0.08 or 0.22),
+            Thickness = pressed and 1.6 or (hovered and 1.4 or 1.15),
+        }, Enum.EasingStyle.Sine)
+        tween(innerOutline, 0.18, {
+            Transparency = isActive and 0.82 or 0.68,
+        }, Enum.EasingStyle.Sine)
+        tween(glow, 0.2, {
+            Transparency = pressed and 0.48 or (hovered and 0.58 or 0.82),
+            Thickness = pressed and 3 or (hovered and 2.8 or 2),
+        }, Enum.EasingStyle.Sine)
+        tween(button, 0.2, {
+            BackgroundColor3 = hovered and Color3.fromRGB(235, 211, 157) or Color3.fromRGB(213, 181, 111),
+        }, Enum.EasingStyle.Sine)
+        tween(goldGradient, 0.24, {
+            Offset = pressed and Vector2.new(0.18, 0) or (hovered and Vector2.new(0.1, 0) or Vector2.new(0, 0)),
+        }, Enum.EasingStyle.Sine)
+        tween(sheenGradient, pressed and 0.2 or 0.46, {
+            Offset = hovered and Vector2.new(1.15, 0) or Vector2.new(-0.9, 0),
+        }, Enum.EasingStyle.Sine)
+        tween(sheen, 0.18, {
+            BackgroundTransparency = hovered and 0.8 or 0.92,
+        }, Enum.EasingStyle.Sine)
+        tween(buttonShadow, 0.14, {
+            Position = UDim2.new(1, -8, 0.5, pressed and 1 or 2),
+            BackgroundTransparency = pressed and 0.42 or 0.3,
+        }, Enum.EasingStyle.Quad)
+    end
+
+    if not disabled then
+        button.MouseEnter:Connect(function()
+            hovered = true
+            updateButtonState()
+        end)
+        button.MouseLeave:Connect(function()
+            hovered = false
+            pressed = false
+            updateButtonState()
+        end)
+        button.InputBegan:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1
+                or input.UserInputType == Enum.UserInputType.Touch then
+                pressed = true
+                updateButtonState()
+            end
+        end)
+        button.InputEnded:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1
+                or input.UserInputType == Enum.UserInputType.Touch then
+                pressed = false
+                updateButtonState()
+            end
+        end)
+        button.MouseButton1Up:Connect(function()
+            pressed = false
+            updateButtonState()
+        end)
+    else
+        button.BackgroundTransparency = 0.3
+        caption.TextTransparency = 0.35
+        glow.Transparency = 1
+    end
+
+    return row, button, label
 end
 
 local function createContentPage(parent, theme)
@@ -1207,11 +1654,14 @@ function PhongUI:CreateWindow(options)
         addGradient(indicator, theme, glassAnimationEnabled)
 
         local page = createContentPage(pageHolder, theme)
+        local pageScale = make("UIScale", { Scale = 1 }, page)
         local tab = {
             Name = tabName,
             Button = tabButton,
             Page = page,
             Indicator = indicator,
+            Outline = tabOutline,
+            PageScale = pageScale,
             Sections = {},
         }
 
@@ -1221,16 +1671,28 @@ function PhongUI:CreateWindow(options)
                 existing.Page.Position = UDim2.fromOffset(10, 0)
                 existing.Indicator.Visible = false
                 existing.Indicator.Size = UDim2.fromOffset(3, 0)
-                tween(existing.Button, 0.18, { BackgroundColor3 = theme.Surface })
+                tween(existing.Button, 0.22, { BackgroundColor3 = theme.Surface })
+                if existing.Outline and existing.Outline.Parent then
+                    tween(existing.Outline, 0.22, {
+                        Color = theme.Stroke,
+                        Transparency = 0.72,
+                    }, Enum.EasingStyle.Sine)
+                end
                 existing.TextLabel.TextColor3 = theme.Muted
             end
 
             page.Visible = true
-            page.Position = UDim2.fromOffset(12, 0)
-            tween(page, 0.24, { Position = UDim2.fromOffset(0, 0) })
+            page.Position = UDim2.fromOffset(15, 0)
+            pageScale.Scale = 0.988
+            tween(page, 0.32, { Position = UDim2.fromOffset(0, 0) }, Enum.EasingStyle.Quint)
+            tween(pageScale, 0.34, { Scale = 1 }, Enum.EasingStyle.Back)
             window.ActiveTab = tab
-            tween(tabButton, 0.18, { BackgroundColor3 = theme.Surface2 })
-            tween(indicator, 0.22, { Size = UDim2.fromOffset(3, 18) }, Enum.EasingStyle.Back)
+            tween(tabButton, 0.24, { BackgroundColor3 = theme.Surface2 })
+            tween(tabOutline, 0.24, {
+                Color = theme.Accent,
+                Transparency = 0.18,
+            }, Enum.EasingStyle.Sine)
+            tween(indicator, 0.28, { Size = UDim2.fromOffset(3, 20) }, Enum.EasingStyle.Back)
             indicator.Visible = true
             tabText.TextColor3 = theme.Accent
         end
@@ -1286,6 +1748,28 @@ function PhongUI:CreateWindow(options)
                 return button
             end
 
+            -- Gold pill action row: left-side label with a right-aligned Click button.
+            -- Existing CreateButton remains unchanged for backward compatibility.
+            function api:CreateActionButton(control)
+                control = control or {}
+                local row, button = makeGoldActionRow(section, theme, control)
+                row.LayoutOrder = 1 + #section:GetChildren()
+
+                button.MouseButton1Click:Connect(function()
+                    if control.Disabled == true then return end
+                    if type(control.Callback) == "function" then
+                        task.spawn(control.Callback)
+                    end
+                end)
+
+                return button, row
+            end
+
+            -- Alias for scripts that prefer the more literal CreateClickButton name.
+            function api:CreateClickButton(control)
+                return self:CreateActionButton(control)
+            end
+
             function api:CreateToggle(control)
                 control = control or {}
                 local value = control.Default == true
@@ -1315,6 +1799,7 @@ function PhongUI:CreateWindow(options)
                     BorderSizePixel = 0,
                 }, row)
                 corner(track, 12)
+                local trackRim = stroke(track, value and theme.Accent or theme.Stroke, value and 0.24 or 0.72, 1)
                 local knob = make("Frame", {
                     AnchorPoint = Vector2.new(0, 0.5),
                     Position = value and UDim2.new(1, -18, 0.5, 0) or UDim2.new(0, 3, 0.5, 0),
@@ -1323,6 +1808,18 @@ function PhongUI:CreateWindow(options)
                     BorderSizePixel = 0,
                 }, track)
                 corner(knob, 10)
+                local knobScale = make("UIScale", { Scale = 1 }, knob)
+                local knobHighlight = make("Frame", {
+                    Name = "KnobSpecular",
+                    Position = UDim2.fromOffset(3, 2),
+                    Size = UDim2.new(1, -6, 0, 3),
+                    BackgroundColor3 = Color3.fromRGB(255, 255, 255),
+                    BackgroundTransparency = 0.28,
+                    BorderSizePixel = 0,
+                    Active = false,
+                    Selectable = false,
+                }, knob)
+                corner(knobHighlight, 3)
 
                 local toggleButton = make("TextButton", {
                     BackgroundTransparency = 1,
@@ -1342,12 +1839,25 @@ function PhongUI:CreateWindow(options)
                     PressScale = 1,
                 })
 
+                local togglePulseToken = 0
                 local function setValue(nextValue, fireCallback)
                     value = nextValue == true
-                    tween(track, 0.16, { BackgroundColor3 = value and theme.Accent or theme.Background })
-                    tween(knob, 0.16, {
+                    togglePulseToken = togglePulseToken + 1
+                    local pulseToken = togglePulseToken
+                    tween(track, 0.22, { BackgroundColor3 = value and theme.Accent:Lerp(theme.Accent2, 0.28) or theme.Background }, Enum.EasingStyle.Sine)
+                    tween(trackRim, 0.22, {
+                        Color = value and theme.Accent or theme.Stroke,
+                        Transparency = value and 0.16 or 0.74,
+                    }, Enum.EasingStyle.Sine)
+                    tween(knob, 0.24, {
                         Position = value and UDim2.new(1, -18, 0.5, 0) or UDim2.new(0, 3, 0.5, 0),
-                    })
+                    }, Enum.EasingStyle.Back)
+                    tween(knobScale, 0.12, { Scale = 1.1 }, Enum.EasingStyle.Quad)
+                    task.delay(0.12, function()
+                        if pulseToken == togglePulseToken and knobScale.Parent then
+                            tween(knobScale, 0.18, { Scale = 1 }, Enum.EasingStyle.Back)
+                        end
+                    end)
                     if fireCallback ~= false and type(control.Callback) == "function" then
                         task.spawn(control.Callback, value)
                     end
@@ -1405,6 +1915,22 @@ function PhongUI:CreateWindow(options)
                     BorderSizePixel = 0,
                 }, bar)
                 corner(fill, 5)
+                make("UIGradient", {
+                    Color = ColorSequence.new(theme.Accent, theme.Accent2),
+                    Rotation = 0,
+                }, fill)
+                local thumb = make("Frame", {
+                    Name = "SliderGlassThumb",
+                    AnchorPoint = Vector2.new(0.5, 0.5),
+                    Position = UDim2.new((value - min) / (max - min), 0, 0.5, 0),
+                    Size = UDim2.fromOffset(12, 12),
+                    BackgroundColor3 = Color3.fromRGB(242, 250, 255),
+                    BorderSizePixel = 0,
+                    ZIndex = bar.ZIndex + 2,
+                }, bar)
+                corner(thumb, 99)
+                stroke(thumb, theme.Accent, 0.12, 1.15)
+                local thumbScale = make("UIScale", { Scale = 1 }, thumb)
                 local hit = make("TextButton", {
                     BackgroundTransparency = 1,
                     Size = UDim2.new(1, 0, 0, 24),
@@ -1414,11 +1940,15 @@ function PhongUI:CreateWindow(options)
 
                 local dragging = false
                 local function setFromX(x)
-                    local ratio = math.clamp((x - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)
+                    local barWidth = bar.AbsoluteSize.X
+                    if barWidth <= 0 then return end
+                    local ratio = math.clamp((x - bar.AbsolutePosition.X) / barWidth, 0, 1)
                     value = min + (max - min) * ratio
                     if control.Rounding ~= false then value = math.floor(value + 0.5) end
                     valueLabel.Text = tostring(value)
-                    tween(fill, 0.08, { Size = UDim2.new((value - min) / (max - min), 0, 1, 0) })
+                    ratio = (value - min) / (max - min)
+                    tween(fill, 0.07, { Size = UDim2.new(ratio, 0, 1, 0) }, Enum.EasingStyle.Sine)
+                    tween(thumb, 0.07, { Position = UDim2.new(ratio, 0, 0.5, 0) }, Enum.EasingStyle.Sine)
                     if type(control.Callback) == "function" then
                         task.spawn(control.Callback, value)
                     end
@@ -1426,6 +1956,7 @@ function PhongUI:CreateWindow(options)
                 hit.InputBegan:Connect(function(input)
                     if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
                         dragging = true
+                        tween(thumbScale, 0.12, { Scale = 1.28 }, Enum.EasingStyle.Back)
                         setFromX(input.Position.X)
                     end
                 end)
@@ -1437,6 +1968,7 @@ function PhongUI:CreateWindow(options)
                 trackConnection(UserInputService.InputEnded:Connect(function(input)
                     if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
                         dragging = false
+                        tween(thumbScale, 0.18, { Scale = 1 }, Enum.EasingStyle.Back)
                     end
                 end))
 
@@ -1445,7 +1977,9 @@ function PhongUI:CreateWindow(options)
                     value = math.clamp(tonumber(nextValue) or min, min, max)
                     if control.Rounding ~= false then value = math.floor(value + 0.5) end
                     valueLabel.Text = tostring(value)
-                    fill.Size = UDim2.new((value - min) / (max - min), 0, 1, 0)
+                    local ratio = (value - min) / (max - min)
+                    fill.Size = UDim2.new(ratio, 0, 1, 0)
+                    thumb.Position = UDim2.new(ratio, 0, 0.5, 0)
                     if type(control.Callback) == "function" then task.spawn(control.Callback, value) end
                 end
                 function sliderApi:Get() return value end
@@ -1530,9 +2064,11 @@ function PhongUI:CreateWindow(options)
                     selected = option
                     current.Text = tostring(option)
                     expanded = false
-                    tween(choices, 0.18, { Size = UDim2.new(1, 0, 0, 0) })
-                    task.delay(0.19, function()
-                        if not expanded then choices.Visible = false end
+                    arrow.Text = "⌄"
+                    tween(choices, 0.24, { Size = UDim2.new(1, 0, 0, 0) }, Enum.EasingStyle.Quint)
+                    tween(arrow, 0.22, { Rotation = 0 }, Enum.EasingStyle.Quint)
+                    task.delay(0.25, function()
+                        if not expanded and choices.Parent then choices.Visible = false end
                     end)
                     if type(control.Callback) == "function" then task.spawn(control.Callback, option) end
                 end
@@ -1571,8 +2107,9 @@ function PhongUI:CreateWindow(options)
                     expanded = not expanded
                     choices.Visible = true
                     local targetHeight = expanded and math.min(#optionsList * 32 + 10, 150) or 0
-                    tween(choices, 0.18, { Size = UDim2.new(1, 0, 0, targetHeight) })
-                    arrow.Text = expanded and "⌃" or "⌄"
+                    tween(choices, 0.26, { Size = UDim2.new(1, 0, 0, targetHeight) }, Enum.EasingStyle.Quint)
+                    arrow.Text = "⌄"
+                    tween(arrow, 0.24, { Rotation = expanded and 180 or 0 }, Enum.EasingStyle.Quint)
                 end)
 
                 local dropdownApi = {}
@@ -1881,14 +2418,15 @@ function PhongUI:CreateWindow(options)
                     LayoutOrder = 1 + #section:GetChildren(),
                 }, section)
                 corner(row, 9)
-                applyGlass(row, theme, {
+                local textboxOutline = applyGlass(row, theme, {
                     BackgroundTransparency = 0.18,
-                    Tint = 0.055 * glassIntensity,
-                    StrokeTransparency = 0.72,
+                    Tint = 0.075 * glassIntensity,
+                    StrokeTransparency = 0.68,
                     Animated = glassAnimationEnabled,
                     AnimateStroke = false,
                     Speed = 12,
                 })
+                local textboxFocusGlow = stroke(row, theme.Accent, 0.9, 2)
                 local box = make("TextBox", {
                     BackgroundTransparency = 1,
                     Position = UDim2.fromOffset(11, 0),
@@ -1902,7 +2440,25 @@ function PhongUI:CreateWindow(options)
                     Font = Enum.Font.Gotham,
                     TextXAlignment = Enum.TextXAlignment.Left,
                 }, row)
+                box.Focused:Connect(function()
+                    tween(textboxOutline, 0.2, {
+                        Color = theme.Accent,
+                        Transparency = 0.22,
+                    }, Enum.EasingStyle.Sine)
+                    tween(textboxFocusGlow, 0.24, {
+                        Transparency = 0.68,
+                        Thickness = 2.4,
+                    }, Enum.EasingStyle.Sine)
+                end)
                 box.FocusLost:Connect(function(enterPressed)
+                    tween(textboxOutline, 0.22, {
+                        Color = theme.Stroke,
+                        Transparency = 0.68,
+                    }, Enum.EasingStyle.Sine)
+                    tween(textboxFocusGlow, 0.22, {
+                        Transparency = 0.9,
+                        Thickness = 1.5,
+                    }, Enum.EasingStyle.Sine)
                     if type(control.Callback) == "function" then
                         task.spawn(control.Callback, box.Text, enterPressed)
                     end
@@ -2482,7 +3038,7 @@ function PhongUI:CreateWindow(options)
 end
 
 function PhongUI:GetVersion()
-    return "1.12-AuroraCrystal-CinematicCore"
+    return "1.14-AuroraCrystal-GoldActionButton"
 end
 
 function PhongUI:GetThemes()
