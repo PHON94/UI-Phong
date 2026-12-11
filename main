@@ -11,7 +11,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-    OpeningAnimation  = true, -- Bật hiệu ứng mở menu
 })
 
 -- SERVICES
@@ -660,75 +659,498 @@ local BONE_MOBS = {
 local farmRunning = false
 local farmThread = nil
 -- =====================================================
--- TAB: STATUS — live server + player info
+-- TAB: STATUS — port từ Status_Server_extract.lua
+--   Phần 1  Status: Timer, Server Timer, Next Spawn, Elite, Tyrant, Cake Prince, Leviathan,
+--           Mirage, Prehistoric, Frozen Dimension, Ancient One, Moon
+--   Phần 2  Server: JobId, Spam Join, Join JobId, Copy JobId
+--   Phần 3  Hop: GetServerList, HopToRandomServer, HopServer, HopLessAll
+-- Bỏ qua: Special Hop (dữ liệu từ máy chủ ngoài), whitelist, mã hóa JobId "BananaCat-...",
+--   nhánh Draco, và các hành động tự kích hoạt (tự bật Cake Prince, cờ GoCollectChest).
+-- Khác bản gốc: các lệnh gọi remote (Cake Prince, Leviathan, Ancient One) cache 3 giây thay vì gọi
+--   mỗi 0.25s; Hop Server / Hop Server Less People là công tắc có thể tắt (bản gốc là nút chạy mãi).
 -- =====================================================
-local ServerSection = StatusTab:CreateSection("🌐 Server Info")
+do
+    local HttpService     = game:GetService("HttpService")
+    local TeleportService = game:GetService("TeleportService")
+    local Lighting        = game:GetService("Lighting")
 
-local SEA3_IDS_STATUS = { 7449423635, 100117331123089 }
-local SEA2_IDS_STATUS = { 79091703265657, 4442272183 }
-local SEA1_IDS_STATUS = { 85211729168715, 2753915549 }
+    -- ---------- Sea (PlaceId theo bnn line 272-279 + file Status) ----------
+    local SEA_IDS = {
+        [1] = { 2753915549, 85211729168715 },
+        [2] = { 4442272183, 79091703265657 },
+        [3] = { 7449423635, 100117331123089 },
+    }
+    local SEA_NAMES = { [1] = "Sea 1 (Old World)", [2] = "Sea 2 (New World)", [3] = "Sea 3 (Third Sea)" }
 
-local function GetSeaName()
-    local pid = game.PlaceId
-    for _, id in ipairs(SEA3_IDS_STATUS) do
-        if pid == id then return "Sea 3 (Third Sea)" end
+    local function GetSeaIndex()
+        for sea, ids in pairs(SEA_IDS) do
+            if table.find(ids, game.PlaceId) then return sea end
+        end
+        return nil
     end
-    for _, id in ipairs(SEA2_IDS_STATUS) do
-        if pid == id then return "Sea 2 (New World)" end
+    local function IsSea3() return GetSeaIndex() == 3 end
+
+    local function HMS(seconds)
+        seconds = math.max(0, math.floor(seconds))
+        return string.format("%dh %dm %ds", math.floor(seconds / 3600), math.floor(seconds % 3600 / 60), seconds % 60)
     end
-    for _, id in ipairs(SEA1_IDS_STATUS) do
-        if pid == id then return "Sea 1 (Old World)" end
+
+    -- ---------- Hàm kiểm tra trạng thái (Phần 4 của file gốc) ----------
+    local function IsMobAlive(m)
+        if not m or not m.Parent or not m:FindFirstChild("HumanoidRootPart") then return false end
+        local hum = m:FindFirstChildWhichIsA("Humanoid")
+        return hum ~= nil and hum.Health > 0
     end
-    return "Unknown"
+
+    local ELITE_NAMES = { "Deandre", "Urban", "Diablo" }
+    local function DetectEliteHunter()
+        for _, v in ipairs(ReplicatedStorage:GetChildren()) do
+            if v:IsA("Model") and table.find(ELITE_NAMES, v.Name) and IsMobAlive(v) then return v end
+        end
+        local enemies = workspace:FindFirstChild("Enemies")
+        if enemies then
+            for _, v in ipairs(enemies:GetChildren()) do
+                if v:IsA("Model") and table.find(ELITE_NAMES, v.Name) and IsMobAlive(v) then return v end
+            end
+        end
+        return nil
+    end
+
+    -- Location có TimeIn nhỏ nhất (dùng làm mốc thời gian của server)
+    local function GetOldestLocation()
+        local origin    = workspace:FindFirstChild("_WorldOrigin")
+        local locations = origin and origin:FindFirstChild("Locations")
+        if not locations then return nil end
+        local oldest, best = nil, math.huge
+        for _, loc in ipairs(locations:GetChildren()) do
+            local t = loc:GetAttribute("TimeIn")
+            if t and t < best then best, oldest = t, loc end
+        end
+        return oldest
+    end
+
+    -- Trăng: Sea 2 dùng FantasySky, Sea 1 và Sea 3 dùng Sky
+    local function MoonTextureId()
+        local sea = GetSeaIndex()
+        local skyName = (sea == 2) and "FantasySky" or ((sea == 1 or sea == 3) and "Sky" or nil)
+        local sky = skyName and Lighting:FindFirstChild(skyName)
+        return sky and sky.MoonTextureId or nil
+    end
+
+    local function CheckMoon()
+        local id = MoonTextureId()
+        if id == "http://www.roblox.com/asset/?id=9709149431" then return "Full Moon" end
+        if id == "http://www.roblox.com/asset/?id=9709149052" then return "Next Night" end
+        return "Bad Moon"
+    end
+
+    -- function8 của file gốc: giờ trong game + còn bao lâu tới/ hết trăng tròn
+    local function MoonDetail()
+        local phase = CheckMoon()
+        local t     = Lighting.ClockTime
+        local hour  = tostring(math.floor(t))
+        if phase == "Full Moon" then
+            if t <= 5 then return hour .. " ( Will End Moon In " .. math.floor(5 - t) .. " Minutes )" end
+            if t > 5 and t < 12 then return hour .. " ( Fake Moon )" end
+            if t > 12 and t < 18 then return hour .. " ( Will Full Moon In " .. math.floor(18 - t) .. " Minutes )" end
+            if t > 18 and t <= 24 then return hour .. " ( Will End Moon In " .. math.floor(30 - t) .. " Minutes )" end
+        elseif phase == "Next Night" then
+            if t < 12 then return hour .. " ( Will Full Moon In " .. math.floor(18 - t) .. " Minutes )" end
+            if t > 12 then return hour .. " ( Will Full Moon In " .. math.floor(30 - t) .. " Minutes )" end
+        end
+        return hour
+    end
+
+    -- Ancient One (Race V4): chỉ hỏi server khi nhân vật đang có RaceTransformed
+    local ancientText, ancientAt = nil, 0
+    local function CheckAncientOneStatus()
+        if ancientText and tick() - ancientAt < 3 then return ancientText end
+        local text = "You have yet to achieve greatness"
+        local char = lp.Character
+        if char and char:FindFirstChild("RaceTransformed") then
+            local ok, r, v, v2 = pcall(function()
+                return CommF:InvokeServer("UpgradeRace", "Check")
+            end)
+            v, v2 = tonumber(v) or 0, tonumber(v2) or 0
+            if not ok then
+                text = "..."
+            elseif r == 0 then
+                text = "Ready For Trial"
+            elseif r == 8 then
+                text = "Remaining " .. (10 - v) .. " training sessions."
+            elseif r == 6 then
+                text = "Upgrades completed: " .. (v - 2) .. "/3, Need Trains More"
+            elseif r == 5 then
+                text = "You Are Done Your Race."
+            elseif r == 1 or r == 3 then
+                text = "Required Train More"
+            elseif r == 2 or r == 4 or r == 7 then
+                text = "Can Buy Gear With " .. v2 .. " Fragments"
+            end
+        end
+        ancientText, ancientAt = text, tick()
+        return text
+    end
+
+    -- Leviathan (chỉ Sea 3)
+    local levText, levAt = "...", 0
+    local function StatusCheckLeviathan()
+        if not IsSea3() then return "..." end
+        if tick() - levAt < 3 then return levText end
+        levAt = tick()
+        local ok, r = pcall(function() return CommF:InvokeServer("InfoLeviathan", "1") end)
+        if not ok then levText = "..."
+        elseif r == -1 then levText = "I DONT KNOW"
+        elseif r == 5 then levText = "You can find leviathan now"
+        else levText = "Buy Find leviathan" end
+        return levText
+    end
+
+    -- Tyrant Eyes (chỉ Sea 3): đếm Eye1..Eye4 của TikiOutpost có Transparency == 1
+    local function CountTyrantEyes()
+        if not IsSea3() then return 0 end
+        local map     = workspace:FindFirstChild("Map")
+        local outpost = map and map:FindFirstChild("TikiOutpost")
+        local island  = outpost and outpost:FindFirstChild("IslandModel")
+        if not island then return 0 end
+        local n = 0
+        for i = 1, 4 do
+            local eye = island:FindFirstChild("Eye" .. i, true)
+            if eye then
+                local ok, tr = pcall(function() return eye.Transparency end)
+                if ok and tr == 1 and n < 4 then n += 1 end
+            end
+        end
+        return n
+    end
+
+    -- Cake Prince / Katakuri (chỉ Sea 3): đọc số mob còn lại từ phản hồi của server
+    local cakeText, cakeAt = "Cake Prince: —", 0
+    local function CakePrinceStatus()
+        if not IsSea3() then return "Cake Prince: N/A (Sea 3)" end
+        if tick() - cakeAt < 3 then return cakeText end
+        cakeAt = tick()
+        local ok, text = pcall(function() return CommF:InvokeServer("CakePrinceSpawner", true) end)
+        text = (ok and type(text) == "string") and text or ""
+        if text:find("open the portal now") then
+            cakeText = "Cake Prince: portal sẵn sàng ✅"
+        else
+            local digits = text:gsub("%D", "")
+            cakeText = "Cake Prince: " .. (digits ~= "" and digits or "?") .. " Mobs"
+        end
+        return cakeText
+    end
+
+    local function MapHas(name)
+        local map = workspace:FindFirstChild("Map")
+        return map ~= nil and map:FindFirstChild(name) ~= nil
+    end
+
+    local function Mark(flag) return flag and "✅" or "❌" end
+
+    -- =====================================================
+    -- PHẦN 1: STATUS
+    -- =====================================================
+    local StatusSection = StatusTab:CreateSection("📊 Status")
+    local LabelTimer      = StatusSection:CreateLabel({ Name = "Timer: —" })
+    local LabelSrvTimer   = StatusSection:CreateLabel({ Name = "Server Timer: —" })
+    local ParaNextSpawn   = StatusSection:CreateParagraph({ Title = "Next Fist of Darkness / God's Chalice", Content = "—" })
+    local LabelElite      = StatusSection:CreateLabel({ Name = "Elite Hunter: —" })
+    local LabelTyrant     = StatusSection:CreateLabel({ Name = "Tyrant Eyes: —" })
+    local LabelCake       = StatusSection:CreateLabel({ Name = "Cake Prince: —" })
+    local LabelLeviathan  = StatusSection:CreateLabel({ Name = "Leviathan: —" })
+    local LabelMirage     = StatusSection:CreateLabel({ Name = "Mirage Island: —" })
+    local LabelPrehistoric= StatusSection:CreateLabel({ Name = "Prehistoric Island: —" })
+    local LabelFrozen     = StatusSection:CreateLabel({ Name = "Frozen Dimension: —" })
+    local ParaAncient     = StatusSection:CreateParagraph({ Title = "Ancient One", Content = "—" })
+    local ParaMoon        = StatusSection:CreateParagraph({ Title = "Moon Phase", Content = "—" })
+
+    -- Vòng cập nhật (Phần 5): mỗi 0.5s, mỗi mục bọc pcall riêng để một mục lỗi không làm hỏng các mục khác
+    task.spawn(function()
+        while not Window.Destroyed do
+            task.wait(0.5)
+
+            pcall(function()
+                local t = workspace.DistributedGameTime
+                LabelTimer:Set("Timer: " .. HMS(t))
+            end)
+
+            pcall(function()
+                local loc = GetOldestLocation()
+                if loc then
+                    -- 25200 = lệch 7 giờ giữa tick() và TimeIn; chu kỳ spawn 4 giờ (14400s)
+                    local elapsed   = tick() - 25200 - loc:GetAttribute("TimeIn")
+                    local untilNext = 14400 - elapsed % 14400
+                    LabelSrvTimer:Set("Server Timer: " .. HMS(elapsed))
+                    ParaNextSpawn:Set(HMS(untilNext))
+                end
+            end)
+
+            pcall(function() LabelElite:Set("Elite Hunter: " .. Mark(DetectEliteHunter() ~= nil)) end)
+            pcall(function() LabelTyrant:Set("Tyrant Eyes: " .. CountTyrantEyes() .. " Eyes") end)
+            pcall(function() LabelCake:Set(CakePrinceStatus()) end)
+            pcall(function() LabelLeviathan:Set("Leviathan: " .. StatusCheckLeviathan()) end)
+            pcall(function() LabelMirage:Set("Mirage Island: " .. Mark(MapHas("MysticIsland"))) end)
+            pcall(function() LabelPrehistoric:Set("Prehistoric Island: " .. Mark(MapHas("PrehistoricIsland"))) end)
+            pcall(function()
+                local origin = workspace:FindFirstChild("_WorldOrigin")
+                local locs   = origin and origin:FindFirstChild("Locations")
+                LabelFrozen:Set("Frozen Dimension: " .. Mark(locs ~= nil and locs:FindFirstChild("Frozen Dimension") ~= nil))
+            end)
+            pcall(function() ParaAncient:Set(CheckAncientOneStatus()) end)
+            pcall(function() ParaMoon:Set(CheckMoon() .. " | " .. MoonDetail()) end)
+        end
+    end)
+
+    -- =====================================================
+    -- PHẦN 2: SERVER
+    -- =====================================================
+    local ServerSection = StatusTab:CreateSection("🌐 Server")
+    local LabelSea     = ServerSection:CreateLabel({ Name = "Sea: " .. (SEA_NAMES[GetSeaIndex() or 0] or "Unknown") })
+    ServerSection:CreateLabel({ Name = "PlaceId: " .. tostring(game.PlaceId) })
+    ServerSection:CreateLabel({ Name = "JobId: " .. tostring(game.JobId):sub(1, 20) .. "..." })
+    local LabelPlayers = ServerSection:CreateLabel({ Name = "Players: —" })
+    local LabelPing    = ServerSection:CreateLabel({ Name = "Ping: —" })
+
+    task.spawn(function()
+        while not Window.Destroyed do
+            task.wait(2)
+            pcall(function()
+                LabelPlayers:Set("Players: " .. #Players:GetPlayers() .. "/" .. Players.MaxPlayers)
+            end)
+            pcall(function()
+                local ping = math.floor(game:GetService("Stats").Network.ServerStatsItem["Data Ping"]:GetValue())
+                LabelPing:Set("Ping: " .. ping .. "ms")
+            end)
+        end
+    end)
+
+    ServerSection:CreateDivider()
+
+    local function Notify(text)
+        Window:Notify({ Title = "PhongdzHub", Content = text, Duration = 3 })
+    end
+
+    -- Vào server theo JobId: ưu tiên __ServerBrowser của game (như bản gốc),
+    -- lỗi thì thử TeleportToPlaceInstance cho các PlaceId của Sea hiện tại (teleportSmart)
+    local function TeleportToJob(jobId)
+        local ok = pcall(function()
+            ReplicatedStorage.__ServerBrowser:InvokeServer("teleport", jobId)
+        end)
+        if ok then return end
+        for _, placeId in ipairs(SEA_IDS[GetSeaIndex() or 3] or {}) do
+            task.spawn(function()
+                pcall(function() TeleportService:TeleportToPlaceInstance(placeId, jobId, lp) end)
+            end)
+        end
+    end
+
+    local JobBox = ServerSection:CreateTextbox({
+        Name        = "Input JobId",
+        Placeholder = "Dán JobId vào đây",
+    })
+
+    local spamJoin, joining = false, false
+    ServerSection:CreateToggle({
+        Name     = "Spam Join",
+        Default  = false,
+        Callback = function(enabled)
+            spamJoin = enabled == true
+            if not spamJoin then joining = false end
+        end,
+    })
+
+    ServerSection:CreateButton({
+        Name = "Join JobId",
+        Callback = function()
+            local jobId = tostring(JobBox:Get() or ""):gsub("%s+", "")
+            if jobId == "" then Notify("Nhập JobId trước.") return end
+            if jobId:find("BananaCat-", 1, true) then
+                Notify("JobId mã hóa BananaCat- không được hỗ trợ, dùng JobId thường.")
+                return
+            end
+            if jobId == game.JobId then Notify("Đang ở đúng server này rồi.") return end
+
+            if not spamJoin then
+                TeleportToJob(jobId)
+                return
+            end
+            if joining then Notify("Đang spam join...") return end
+            joining = true
+            task.spawn(function()
+                -- bản gốc gọi mỗi frame; ở đây mỗi 0.5s cho nhẹ remote
+                while joining and spamJoin and not Window.Destroyed do
+                    TeleportToJob(jobId)
+                    task.wait(0.5)
+                end
+                joining = false
+            end)
+        end,
+    })
+
+    ServerSection:CreateButton({
+        Name = "Copy JobId",
+        Callback = function()
+            pcall(function() setclipboard(tostring(game.JobId)) end)
+            Notify("Đã copy JobId.")
+        end,
+    })
+
+    ServerSection:CreateDivider()
+
+    -- =====================================================
+    -- PHẦN 3: HOP SERVER
+    -- =====================================================
+    -- GetServerList: hỏi __ServerBrowser 100 trang (cách nhau 1/50s), tối đa 10s, cache 30s
+    local function GetServerList()
+        local cached = getgenv().__PHONG_ServerList
+        if cached and os.clock() - cached.At < 30 then return cached.List end
+
+        local browser = ReplicatedStorage:FindFirstChild("__ServerBrowser")
+        if not browser then return {} end
+
+        local data, done = {}, 0
+        for page = 1, 100 do
+            task.delay(page / 50, function()
+                local ok, result = pcall(browser.InvokeServer, browser, page)
+                if ok and type(result) == "table" then
+                    for id, info in pairs(result) do data[id] = info end
+                end
+                done += 1
+            end)
+        end
+        local started = os.clock()
+        while done < 100 and os.clock() - started <= 10 do task.wait() end
+
+        getgenv().__PHONG_ServerList = { At = os.clock(), List = data }
+        return data
+    end
+
+    -- HopToRandomServer: server khác, chưa thử, số người <= MaxPlayers - 2, chọn ngẫu nhiên
+    -- (bản gốc còn lọc theo Settings["Hop Server Region"], file Status không có phần cài đặt đó nên bỏ)
+    local function HopToRandomServer(maxCount)
+        local limit = maxCount or (Players.MaxPlayers - 2)
+        local tried = getgenv().__PHONG_HopTried or {}
+        getgenv().__PHONG_HopTried = tried
+
+        local candidates = {}
+        for jobId, info in pairs(GetServerList()) do
+            if jobId ~= game.JobId and not tried[jobId] and type(info) == "table"
+                and type(info.Count) == "number" and info.Count <= limit then
+                table.insert(candidates, jobId)
+            end
+        end
+
+        local browser = ReplicatedStorage:FindFirstChild("__ServerBrowser")
+        if not browser then return false end
+        while #candidates > 0 do
+            local id = table.remove(candidates, math.random(#candidates))
+            tried[id] = true
+            if pcall(browser.InvokeServer, browser, "teleport", id) then return true end
+        end
+        return false
+    end
+
+    local hopRunning, hopDelay = false, 5
+    ServerSection:CreateToggle({
+        Name     = "Hop Server",
+        Default  = false,
+        Callback = function(enabled)
+            hopRunning = enabled == true
+            if not hopRunning then return end
+            task.spawn(function()
+                Notify("Hop Server: chờ " .. hopDelay .. "s rồi đổi server.")
+                while hopRunning and not Window.Destroyed do
+                    task.wait(hopDelay)
+                    if not hopRunning then break end
+                    Notify("Hop Server...")
+                    HopToRandomServer()
+                end
+            end)
+        end,
+    })
+
+    ServerSection:CreateSlider({
+        Name     = "Time Hop Server (giây)",
+        Min      = 1,
+        Max      = 30,
+        Default  = 5,
+        Callback = function(v) hopDelay = math.max(1, math.floor(v)) end,
+    })
+
+    -- HopLessAll: duyệt danh sách server công khai của Roblox, vào server có <= 3 người.
+    -- Nhớ các server đã vào trong cùng giờ (file NotSameServers.json, reset khi sang giờ mới).
+    local lessRunning = false
+    local function HopLessPeople()
+        local hour    = os.date("!*t").hour
+        local file    = "PhongdzHub/NotSameServers.json"
+        local visited = {}
+
+        pcall(function()
+            if readfile and isfile and isfile(file) then
+                local saved = HttpService:JSONDecode(readfile(file))
+                if type(saved) == "table" and tonumber(saved[1]) == hour then
+                    for i = 2, #saved do visited[tostring(saved[i])] = true end
+                end
+            end
+        end)
+
+        local function save()
+            pcall(function()
+                if not writefile then return end
+                if makefolder and isfolder and not isfolder("PhongdzHub") then makefolder("PhongdzHub") end
+                local list = { hour }
+                for id in pairs(visited) do list[#list + 1] = id end
+                writefile(file, HttpService:JSONEncode(list))
+            end)
+        end
+
+        local cursor = ""
+        while lessRunning and not Window.Destroyed do
+            local ok, body = pcall(function()
+                local url = "https://games.roblox.com/v1/games/" .. game.PlaceId
+                    .. "/servers/Public?sortOrder=Asc&limit=100"
+                if cursor ~= "" then url = url .. "&cursor=" .. cursor end
+                return HttpService:JSONDecode(game:HttpGet(url))
+            end)
+
+            if ok and type(body) == "table" and type(body.data) == "table" then
+                -- hết trang thì quay lại trang đầu (bản gốc giữ cursor cũ khi hết trang)
+                cursor = body.nextPageCursor and tostring(body.nextPageCursor) or ""
+                for _, srv in ipairs(body.data) do
+                    if not lessRunning then return end
+                    local id = tostring(srv.id)
+                    if tonumber(srv.maxPlayers) and tonumber(srv.playing)
+                        and tonumber(srv.maxPlayers) > tonumber(srv.playing)
+                        and tonumber(srv.playing) <= 3
+                        and id ~= game.JobId and not visited[id] then
+                        visited[id] = true
+                        save()
+                        pcall(function()
+                            ReplicatedStorage.__ServerBrowser:InvokeServer("teleport", id)
+                        end)
+                        task.wait(4)
+                    end
+                end
+                task.wait(1)
+            else
+                task.wait(3) -- bị giới hạn tốc độ hoặc lỗi mạng
+            end
+        end
+    end
+
+    ServerSection:CreateToggle({
+        Name     = "Hop Server Less People",
+        Default  = false,
+        Callback = function(enabled)
+            lessRunning = enabled == true
+            if lessRunning then
+                Notify("Đang tìm server ít người (<= 3)...")
+                task.spawn(HopLessPeople)
+            end
+        end,
+    })
 end
-
-local function FormatTime(seconds)
-    seconds = math.floor(seconds)
-    local h = math.floor(seconds / 3600)
-    local m = math.floor((seconds % 3600) / 60)
-    local s = seconds % 60
-    if h > 0 then return string.format("%dh %dm %ds", h, m, s) end
-    if m > 0 then return string.format("%dm %ds", m, s) end
-    return string.format("%ds", s)
-end
-
-local LabelSea       = ServerSection:CreateLabel({ Name = "🌊 Sea: " .. GetSeaName() })
-local LabelPlaceId   = ServerSection:CreateLabel({ Name = "🆔 PlaceId: " .. tostring(game.PlaceId) })
-local LabelJobId     = ServerSection:CreateLabel({ Name = "🔑 JobId: " .. tostring(game.JobId):sub(1, 20) .. "..." })
-local LabelPlayers   = ServerSection:CreateLabel({ Name = "👥 Players: —" })
-local LabelServerAge = ServerSection:CreateLabel({ Name = "⏱ Server Age: —" })
-local LabelPing      = ServerSection:CreateLabel({ Name = "📶 Ping: —" })
-
-ServerSection:CreateDivider()
-
-ServerSection:CreateButton({
-    Name = "📋 Copy JobId",
-    Callback = function()
-        pcall(function() setclipboard(tostring(game.JobId)) end)
-        Window:Notify({ Title = "PhongdzHub", Content = "JobId copied!", Duration = 2 })
-    end,
-})
-
--- Server info loop — update mỗi 2s
-task.spawn(function()
-    while true do
-        task.wait(2)
-
-        pcall(function()
-            local count = #game:GetService("Players"):GetPlayers()
-            LabelPlayers:Set("👥 Players: " .. count .. "/20")
-        end)
-
-        pcall(function()
-            LabelServerAge:Set("⏱ Server Age: " .. FormatTime(workspace.DistributedGameTime))
-        end)
-
-        pcall(function()
-            local ping = math.floor(game:GetService("Stats").Network.ServerStatsItem["Data Ping"]:GetValue())
-            LabelPing:Set("📶 Ping: " .. ping .. "ms")
-        end)
-    end
-end)
 
 local farmMode = nil
 local tradeRunning = false
