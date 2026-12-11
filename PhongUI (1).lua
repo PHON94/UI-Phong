@@ -1,6 +1,7 @@
 --[[
-    PhongUI Aurora Crystal v1.14
+    PhongUI Aurora Crystal v1.16
     UI-only library for Roblox Studio experiences you own or are authorized to develop.
+    v1.16: Deploys tab groups visibly during the cinematic intro and tracks live tab progress.
     v1.14: Adds a metallic-gold action row with a right-aligned pill Click button and reactive lighting.
     v1.8: Enhances Aurora colors, animated glass reflections, glowing borders, and subtle sparkles.
           Preserves draggable window, minimized icon, and scrollable tab sidebar.
@@ -1209,6 +1210,116 @@ function PhongUI:CreateWindow(options)
     local openingSequenceTweens = {}
     local openingOverlay = nil
 
+    -- Tabs can be deployed progressively in the same rhythm as the boot intro.
+    local tabStagingEnabled = options.TabStaggeredLoading ~= false and options.OpeningAnimation ~= false
+    local tabDeploymentStarted = false
+    local tabDeploymentToken = 0
+    local tabBatchSize = math.clamp(math.floor(tonumber(options.TabBatchSize) or 4), 3, 5)
+    local tabBatchDelay = math.clamp(tonumber(options.TabBatchDelay) or 0.62, 0.25, 1.5)
+    local tabRevealStagger = math.clamp(tonumber(options.TabRevealStagger) or 0.085, 0.025, 0.18)
+    local tabBootInfo = nil
+    local tabBootProgressFill = nil
+
+    local function revealTab(tab, delaySeconds, motionDuration)
+        if not tab then return end
+        local duration = math.clamp(tonumber(motionDuration) or 0.34, 0.16, 0.42)
+        task.delay(math.max(0, delaySeconds or 0), function()
+            if window.Destroyed or tab.Deployed or not tab.Button or not tab.Button.Parent then return end
+            tab.Deployed = true
+            tab.Button.Visible = true
+            tab.Button.BackgroundTransparency = 1
+            if tab.ButtonScale then tab.ButtonScale.Scale = 0.9 end
+            if tab.TextLabel then tab.TextLabel.TextTransparency = 1 end
+            tween(tab.Button, duration, { BackgroundTransparency = 0.2 }, Enum.EasingStyle.Sine)
+            if tab.ButtonScale then
+                tween(tab.ButtonScale, duration + 0.08, { Scale = 1 }, Enum.EasingStyle.Back)
+            end
+            if tab.TextLabel then
+                tween(tab.TextLabel, duration * 0.94, { TextTransparency = 0 }, Enum.EasingStyle.Sine)
+            end
+            if window.ActiveTab == tab then
+                tab.Page.Visible = true
+                tab.Page.Position = UDim2.fromOffset(10, 0)
+                tween(tab.Page, duration, { Position = UDim2.fromOffset(0, 0) }, Enum.EasingStyle.Quint)
+            end
+        end)
+    end
+
+    local function revealAllTabsImmediately()
+        tabDeploymentToken = tabDeploymentToken + 1
+        tabDeploymentStarted = true
+        for _, tab in ipairs(window.Tabs) do
+            tab.Deployed = true
+            if tab.Button and tab.Button.Parent then
+                tab.Button.Visible = true
+                tab.Button.BackgroundTransparency = 0.2
+            end
+            if tab.TextLabel then tab.TextLabel.TextTransparency = 0 end
+            if tab.ButtonScale then tab.ButtonScale.Scale = 1 end
+            if window.ActiveTab == tab and tab.Page then tab.Page.Visible = true end
+        end
+    end
+
+    local function startTabDeployment()
+        if not tabStagingEnabled or tabDeploymentStarted or window.Destroyed then
+            if not tabStagingEnabled then revealAllTabsImmediately() end
+            return
+        end
+
+        tabDeploymentStarted = true
+        tabDeploymentToken = tabDeploymentToken + 1
+        local token = tabDeploymentToken
+        local totalTabs = #window.Tabs
+        if totalTabs == 0 then
+            if tabBootInfo and tabBootInfo.Parent then
+                tabBootInfo.Text = "NO NAVIGATION MODULES / SKIPPED"
+            end
+            if tabBootProgressFill and tabBootProgressFill.Parent then
+                tween(tabBootProgressFill, 0.22, { Size = UDim2.new(1, 0, 1, 0) }, Enum.EasingStyle.Sine)
+            end
+            return
+        end
+
+        local groupCount = math.ceil(totalTabs / tabBatchSize)
+        -- Fit all groups into the intro's deployment window. Configured delay is
+        -- treated as a maximum; large menus automatically use tighter group timing.
+        local groupInterval = math.min(tabBatchDelay, 2.5 / math.max(1, groupCount - 1))
+        groupInterval = math.max(0.18, groupInterval)
+        local motionDuration = math.clamp(groupInterval * 0.72, 0.16, 0.34)
+        local itemStagger = math.min(
+            tabRevealStagger,
+            math.max(0.012, (groupInterval - motionDuration) / math.max(1, tabBatchSize - 1))
+        )
+
+        task.spawn(function()
+            local index = 1
+            local groupNumber = 0
+            while not window.Destroyed and token == tabDeploymentToken and index <= totalTabs do
+                groupNumber = groupNumber + 1
+                local lastIndex = math.min(index + tabBatchSize - 1, totalTabs)
+                if tabBootInfo and tabBootInfo.Parent then
+                    tabBootInfo.Text = string.format(
+                        "DEPLOYING TAB GROUP %02d/%02d  /  %02d OF %02d",
+                        groupNumber, groupCount, lastIndex, totalTabs
+                    )
+                end
+                for tabIndex = index, lastIndex do
+                    revealTab(window.Tabs[tabIndex], (tabIndex - index) * itemStagger, motionDuration)
+                end
+                if tabBootProgressFill and tabBootProgressFill.Parent then
+                    tween(tabBootProgressFill, math.min(0.3, groupInterval), {
+                        Size = UDim2.new(lastIndex / totalTabs, 0, 1, 0),
+                    }, Enum.EasingStyle.Quint)
+                end
+                index = lastIndex + 1
+                if index <= totalTabs then task.wait(groupInterval) end
+            end
+            if token == tabDeploymentToken and tabBootInfo and tabBootInfo.Parent then
+                tabBootInfo.Text = string.format("TAB DEPLOYMENT COMPLETE  /  %02d MODULES", totalTabs)
+            end
+        end)
+    end
+
     local function finishOpeningSequence(restoreLayout)
         openingSequenceToken = openingSequenceToken + 1
         openingSequenceActive = false
@@ -1226,6 +1337,7 @@ function PhongUI:CreateWindow(options)
             openingOverlay:Destroy()
         end
         openingOverlay = nil
+        revealAllTabsImmediately()
 
         if restoreLayout and not window.Destroyed and root.Parent then
             root.Rotation = 0
@@ -1617,8 +1729,10 @@ function PhongUI:CreateWindow(options)
             Name = "Tab_" .. tabName:gsub("%W", ""),
             AutoButtonColor = false,
             BackgroundColor3 = theme.Surface,
+            BackgroundTransparency = tabStagingEnabled and 1 or 0.2,
             Size = UDim2.new(1, 0, 0, 36),
             Text = "",
+            Visible = not tabStagingEnabled,
         }, sidebar)
         corner(tabButton, 8)
         local tabOutline, tabGradient = applyGlass(tabButton, theme, {
@@ -1636,7 +1750,9 @@ function PhongUI:CreateWindow(options)
             HoverScale = 1.012,
             PressScale = 0.985,
         })
+        local tabButtonScale = make("UIScale", { Scale = tabStagingEnabled and 0.9 or 1 }, tabButton)
         local tabText = textLabel(tabButton, tabName, 12, theme.Muted, Enum.Font.GothamMedium)
+        if tabStagingEnabled then tabText.TextTransparency = 1 end
         tabText.ZIndex = tabButton.ZIndex + 2
         tabText.Position = UDim2.fromOffset(10, 0)
         tabText.Size = UDim2.new(1, -18, 1, 0)
@@ -1662,6 +1778,8 @@ function PhongUI:CreateWindow(options)
             Indicator = indicator,
             Outline = tabOutline,
             PageScale = pageScale,
+            ButtonScale = tabButtonScale,
+            Deployed = not tabStagingEnabled,
             Sections = {},
         }
 
@@ -1681,7 +1799,7 @@ function PhongUI:CreateWindow(options)
                 existing.TextLabel.TextColor3 = theme.Muted
             end
 
-            page.Visible = true
+            page.Visible = tab.Deployed == true
             page.Position = UDim2.fromOffset(15, 0)
             pageScale.Scale = 0.988
             tween(page, 0.32, { Position = UDim2.fromOffset(0, 0) }, Enum.EasingStyle.Quint)
@@ -2659,7 +2777,7 @@ function PhongUI:CreateWindow(options)
         local veil = make("Frame", {
             Name = "AuroraBootVeil",
             BackgroundColor3 = theme.Background,
-            BackgroundTransparency = 0.07,
+            BackgroundTransparency = 0.34,
             BorderSizePixel = 0,
             Position = UDim2.fromScale(0, 0),
             Size = UDim2.fromScale(1, 1),
@@ -2676,9 +2794,9 @@ function PhongUI:CreateWindow(options)
                 ColorSequenceKeypoint.new(1, theme.Background:Lerp(theme.Accent2, 0.30)),
             }),
             Transparency = NumberSequence.new({
-                NumberSequenceKeypoint.new(0, 0.02),
-                NumberSequenceKeypoint.new(0.5, 0.18),
-                NumberSequenceKeypoint.new(1, 0.02),
+                NumberSequenceKeypoint.new(0, 0.48),
+                NumberSequenceKeypoint.new(0.5, 0.64),
+                NumberSequenceKeypoint.new(1, 0.48),
             }),
             Rotation = 18,
             Offset = Vector2.new(-0.35, 0),
@@ -2860,7 +2978,7 @@ function PhongUI:CreateWindow(options)
             Name = "AuroraBootHUD",
             AnchorPoint = Vector2.new(0.5, 0.5),
             Position = UDim2.new(0.5, 0, 0.765, 0),
-            Size = UDim2.fromOffset(hudWidth, 68),
+            Size = UDim2.fromOffset(hudWidth, 76),
             BackgroundColor3 = theme.Surface2,
             BackgroundTransparency = 0.2,
             BorderSizePixel = 0,
@@ -2877,10 +2995,16 @@ function PhongUI:CreateWindow(options)
         hudTitle.ZIndex = 57
 
         bootState = textLabel(hud, "POWERING UP  /  GLASS ENGINE", 9, theme.Text, Enum.Font.Code)
-        bootState.Position = UDim2.fromOffset(12, 25)
+        bootState.Position = UDim2.fromOffset(12, 23)
         bootState.Size = UDim2.new(1, -24, 0, 14)
         bootState.TextTransparency = 1
         bootState.ZIndex = 57
+
+        tabBootInfo = textLabel(hud, "TAB MODULES  /  STANDBY", 7, theme.Muted, Enum.Font.Code)
+        tabBootInfo.Position = UDim2.fromOffset(12, 41)
+        tabBootInfo.Size = UDim2.new(1, -24, 0, 10)
+        tabBootInfo.TextTransparency = 1
+        tabBootInfo.ZIndex = 57
 
         local statusDot = make("Frame", {
             Name = "BootStatusDot",
@@ -2896,7 +3020,7 @@ function PhongUI:CreateWindow(options)
 
         local progressTrack = make("Frame", {
             Name = "BootProgressTrack",
-            Position = UDim2.fromOffset(12, 51),
+            Position = UDim2.fromOffset(12, 58),
             Size = UDim2.new(1, -24, 0, 4),
             BackgroundColor3 = theme.Background,
             BackgroundTransparency = 1,
@@ -2914,6 +3038,7 @@ function PhongUI:CreateWindow(options)
             ZIndex = 58,
         }, progressTrack)
         corner(progressFill, 4)
+        tabBootProgressFill = progressFill
         make("UIGradient", {
             Color = ColorSequence.new(theme.Accent, theme.Accent2),
             Rotation = 0,
@@ -2959,9 +3084,9 @@ function PhongUI:CreateWindow(options)
         addEntranceTween(hudScale, 0.62, { Scale = 1 }, Enum.EasingStyle.Back, Enum.EasingDirection.Out, 0.4)
         addEntranceTween(hudTitle, 0.4, { TextTransparency = 0.02 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 0.48)
         addEntranceTween(bootState, 0.42, { TextTransparency = 0.08 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 0.55)
+        addEntranceTween(tabBootInfo, 0.4, { TextTransparency = 0.16 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 0.58)
         addEntranceTween(statusDot, 0.35, { BackgroundTransparency = 0.05 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 0.52)
         addEntranceTween(progressTrack, 0.4, { BackgroundTransparency = 0.24 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 0.48)
-        addEntranceTween(progressFill, 2.55, { Size = UDim2.new(1, 0, 1, 0) }, Enum.EasingStyle.Quint, Enum.EasingDirection.Out, 0.58)
         addEntranceTween(footer, 0.42, { TextTransparency = 0.25 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 0.7)
 
         addEntranceTween(scan, 2.45, {
@@ -2977,10 +3102,15 @@ function PhongUI:CreateWindow(options)
             Offset = Vector2.new(0.35, 0),
         }, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, 0.08)
 
-        setBootStage(0.92, "CALIBRATING OPTICAL MATRIX", theme.Text)
-        setBootStage(1.62, "SYNCHRONIZING AURORA LAYERS", theme.Text)
-        setBootStage(2.28, "DEPLOYING INTERFACE MODULES", theme.Text)
-        setBootStage(2.55, "SYSTEM ONLINE  /  READY", theme.Accent)
+        setBootStage(0.92, "INITIALIZING NAVIGATION RAILS", theme.Text)
+        setBootStage(1.62, "DEPLOYING INTERFACE MODULES", theme.Text)
+        setBootStage(2.28, "SYNCHRONIZING TAB GROUPS", theme.Text)
+        task.delay(0.58, function()
+            if not window.Destroyed and openingSequenceToken == sequenceToken then
+                startTabDeployment()
+            end
+        end)
+        setBootStage(3.12, "SYSTEM ONLINE  /  READY", theme.Accent)
         addEntranceTween(statusDot, 0.28, { BackgroundColor3 = theme.Accent }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 2.55)
 
         -- The veil remains long enough for the boot sequence to read clearly, then
@@ -3000,16 +3130,17 @@ function PhongUI:CreateWindow(options)
         addEntranceTween(buildInfo, 0.4, { TextTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 2.68)
         addEntranceTween(buildTag, 0.4, { TextTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 2.68)
         addEntranceTween(headerRule, 0.4, { BackgroundTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 2.68)
-        addEntranceTween(hud, 0.42, { BackgroundTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 3.12)
-        addEntranceTween(hudStroke, 0.4, { Transparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 3.12)
-        addEntranceTween(hudTitle, 0.34, { TextTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 3.12)
-        addEntranceTween(bootState, 0.34, { TextTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 3.12)
-        addEntranceTween(statusDot, 0.34, { BackgroundTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 3.12)
-        addEntranceTween(progressTrack, 0.34, { BackgroundTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 3.12)
-        addEntranceTween(progressFill, 0.34, { BackgroundTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 3.12)
-        addEntranceTween(footer, 0.34, { TextTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 3.12)
+        addEntranceTween(hud, 0.42, { BackgroundTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 3.42)
+        addEntranceTween(hudStroke, 0.4, { Transparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 3.42)
+        addEntranceTween(hudTitle, 0.34, { TextTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 3.42)
+        addEntranceTween(bootState, 0.34, { TextTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 3.42)
+        addEntranceTween(tabBootInfo, 0.34, { TextTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 3.42)
+        addEntranceTween(statusDot, 0.34, { BackgroundTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 3.42)
+        addEntranceTween(progressTrack, 0.34, { BackgroundTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 3.42)
+        addEntranceTween(progressFill, 0.34, { BackgroundTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 3.42)
+        addEntranceTween(footer, 0.34, { TextTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 3.42)
 
-        task.delay(3.78, function()
+        task.delay(4.08, function()
             if openingSequenceActive and openingSequenceToken == sequenceToken then
                 if openingOverlay and openingOverlay.Parent then
                     openingOverlay:Destroy()
@@ -3038,7 +3169,7 @@ function PhongUI:CreateWindow(options)
 end
 
 function PhongUI:GetVersion()
-    return "1.14-AuroraCrystal-GoldActionButton"
+    return "1.16-AuroraCrystal-CinematicTabDeployment"
 end
 
 function PhongUI:GetThemes()
