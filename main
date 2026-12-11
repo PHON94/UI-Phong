@@ -11,7 +11,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-    OpeningAnimation  = true, -- Bật hiệu ứng mở menu
 })
 
 -- SERVICES
@@ -117,6 +116,15 @@ local function ActiveQuestMob()
     end)
     return ok and name or nil
 end
+
+-- Module định nghĩa quest của game (bnn sharedState11): Quests[tênQuest][id] = { LevelReq, Task = {mob = số lượng} }
+local QuestsModule = nil
+pcall(function()
+    QuestsModule = require(game:GetService("ReplicatedStorage"):WaitForChild("Quests", 10))
+end)
+
+-- Quest không dùng cho Level Farm (bnn sharedState17, extract line 35)
+local QUEST_IGNORED = { "BartiloQuest", "Trainees", "MarineQuest", "CitizenQuest" }
 
 local function BoneCount()
     local ok, count = pcall(function()
@@ -1384,39 +1392,248 @@ local function stopFarm()
     FarmStatus:Set("Status: Idle")
 end
 
--- Keep the existing Farm Level behavior unchanged.
+-- =====================================================
+-- FARM LEVEL
+-- Khung chạy lấy từ StartFarm của bnn (line 22141, nhánh Level Farm). Các khối bên trong lấy từ
+-- Level_Farm_extract: GetBestNPC (sharedState10, line 642), TakeQuestLevel (line 1665),
+-- DetectMob (line 1778), DetectPartSpawnMob / TeleportSpawnMob (line 1916-2085), SmartMob (line 2186).
+-- Lưu ý: file extract tự ghi là nhánh nối (nhận quest → tìm mob → bay → đánh) bị rỗng khi decompile,
+-- nên thứ tự chạy dưới đây ráp từ StartFarm của bnn, không phải đọc nguyên từ file extract.
+-- Bỏ qua: Double Quest (nhận quest thứ hai), mob Prisoner (event Alcatraz), dùng skill, Halloween.
+-- =====================================================
+local StartFarm -- forward declare để các vòng farm tắt được toggle khi cần
+
+-- Quest tốt nhất theo level (GetBestNPC): quest có LevelReq cao nhất <= level, bỏ quest chỉ 1 mục tiêu (boss).
+-- Đọc thẳng dữ liệu của game nên đúng cho từng Sea, không cần bảng tọa độ cứng.
+local function GetBestQuest(level)
+    if not GuideModule or not QuestsModule then return nil end
+    local ok, best = pcall(function()
+        local npcs = GuideModule.Data and GuideModule.Data.NPCList
+        if not npcs then return nil end
+
+        local result, bestReq = nil, 0
+        for _, npc in pairs(npcs) do
+            if npc.Levels and npc.InternalQuestName
+                and not table.find(QUEST_IGNORED, npc.InternalQuestName) then
+                local group = QuestsModule[npc.InternalQuestName]
+                if group then
+                    for id, req in pairs(npc.Levels) do
+                        local def = group[id]
+                        if def and def.LevelReq == req and def.Task then
+                            local mob, count = next(def.Task)
+                            if mob and count and count > 1 and req <= level and req >= bestReq then
+                                local mobs = {}
+                                for name in pairs(def.Task) do table.insert(mobs, name) end
+                                bestReq = req
+                                result = {
+                                    Level = req, Name = npc.NPCName, QuestName = npc.InternalQuestName,
+                                    Pos = npc.Position, Id = id, Mob = mob, Mobs = mobs,
+                                }
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        return result
+    end)
+    return ok and best or nil
+end
+
+-- DetectPartSpawnMob: spawn part cùng tên mob, gần người chơi nhất và chưa bị đánh dấu bỏ qua.
+-- Trả về (part, tổng số part khớp tên).
+local function FindSpawnPart(mobName, fromPos, ignored)
+    local want = CleanMobName(mobName) or mobName
+    local best, bestDist, total = nil, math.huge, 0
+    for _, p in ipairs(GetSpawnParts()) do
+        if p.Parent and (CleanMobName(p.Name) == want
+            or CleanMobName(p:GetAttribute("DisplayName")) == want) then
+            total = total + 1
+            if not ignored[p] then
+                local d = (p.Position - fromPos).Magnitude
+                if d < bestDist then best, bestDist = p, d end
+            end
+        end
+    end
+    return best, total
+end
+
 local function farmLevelLoop()
-    local lastAttack = 0
+    if not GuideModule or not QuestsModule then
+        FarmStatus:Set("Status: ❌ Không đọc được GuideModule/Quests của game")
+        Window:Notify({
+            Title = "PhongdzHub",
+            Content = "Farm Level cần GuideModule và Quests của game, không đọc được.",
+            Duration = 4,
+        })
+        farmRunning = false
+        task.defer(function()
+            if StartFarm then pcall(function() StartFarm:Set(false) end) end
+        end)
+        return
+    end
+
+    -- Trạng thái nhận quest (bnn LevelFarmController: NextQuestRequestAt / PendingMob / PendingUntil)
+    local questState    = { nextRequestAt = 0, pendingMob = nil, pendingUntil = 0, nextAbandonAt = 0 }
+    local ignoredSpawns = {} -- spawn part đã ghé mà không thấy mob (bnn: cờ "Ignored")
+    local hover         = { mob = nil, hp = 0, t = 0, y = 20 }
+
+    -- SmartMob (extract line 2186): máu mục tiêu 1.5s không giảm thì hạ độ cao bay 5 studs (tối thiểu 0)
+    local function UpdateHover(mob, mobHum)
+        if hover.mob ~= mob then
+            hover.mob, hover.hp, hover.t, hover.y = mob, mobHum.Health, tick(), 20
+        elseif mobHum.Health < hover.hp then
+            hover.hp, hover.t = mobHum.Health, tick()
+        elseif tick() - hover.t > 1.5 then
+            hover.y = math.max(0, hover.y - 5)
+            hover.t = tick()
+        end
+    end
 
     while farmRunning and farmMode == "Farm Level" do
-        task.wait(0.15)
+        task.wait()
 
         local ok = pcall(function()
             local char = lp.Character
-            local hum = char and char:FindFirstChildOfClass("Humanoid")
-            local hrp = char and char:FindFirstChild("HumanoidRootPart")
-            if not hum or hum.Health <= 0 or not hrp then return end
-
-            local mob = FindNearestMob(BONE_MOBS)
-            if mob then
-                local mobRoot = mob:FindFirstChild("HumanoidRootPart") or mob.PrimaryPart
-                if mobRoot then
-                    local distance = (hrp.Position - mobRoot.Position).Magnitude
-                    if distance > 9 then
-                        ToTarget(mobRoot.CFrame * CFrame.new(0, 0, -3.5))
-                    elseif os.clock() - lastAttack >= 0.18 then
-                        lastAttack = os.clock()
-                        AttackTarget(mob)
-                    end
-                    FarmStatus:Set("Status: Farming → " .. mob.Name)
-                end
-            else
-                FarmStatus:Set("Status: Searching mob...")
+            local hum  = char and char:FindFirstChildOfClass("Humanoid")
+            local hrp  = char and char:FindFirstChild("HumanoidRootPart")
+            if not hum or hum.Health <= 0 or not hrp then
+                FarmStatus:Set("Status: Waiting for character...")
+                task.wait(1)
+                return
             end
+
+            local okLv, level = pcall(function() return lp.Data.Level.Value end)
+            if not okLv or type(level) ~= "number" then return end
+
+            local quest = GetBestQuest(level)
+            if not quest or not quest.Pos then
+                FarmStatus:Set("Status: Không tìm thấy quest phù hợp level " .. level)
+                task.wait(1)
+                return
+            end
+            local npcPos = typeof(quest.Pos) == "CFrame" and quest.Pos.Position or quest.Pos
+            local target = quest.Mob
+
+            -- ===== QUEST =====
+            --   đang có quest → đánh đúng mob của quest; không phải quest tốt nhất cho level thì bỏ để nhận lại
+            --   vừa nhận      → đánh luôn mob của quest trong 2.5s chờ dữ liệu cập nhật
+            --   chưa có quest → bay tới NPC, tới nơi thì StartQuest (TakeQuestLevel)
+            if HasQuest() then
+                local active = ActiveQuestMob()
+                if active and not table.find(quest.Mobs, active) then
+                    -- bnn ReconcileQuest: quest đang chạy không khớp quest tốt nhất theo level
+                    if tick() >= questState.nextAbandonAt then
+                        questState.nextAbandonAt = tick() + 5
+                        questState.nextRequestAt = 0
+                        pcall(function() CommF:InvokeServer("AbandonQuest") end)
+                        FarmStatus:Set("Status: Đổi quest theo level...")
+                    end
+                    return
+                end
+                target = active or quest.Mob
+            elseif questState.pendingMob and tick() < questState.pendingUntil then
+                target = questState.pendingMob
+            elseif tick() >= questState.nextRequestAt then
+                if (npcPos - hrp.Position).Magnitude > 8 then
+                    BnnToTarget(CFrame.new(npcPos) * CFrame.new(0, 4, 2), true)
+                    FarmStatus:Set("Status: Flying to Quest NPC (" .. tostring(quest.Name) .. ")...")
+                    return
+                end
+
+                FarmStatus:Set("Status: Đang nhận quest " .. tostring(quest.QuestName) .. "...")
+                task.wait(2) -- bnn TakeQuestLevel: chờ 2s sau khi tới NPC
+
+                local accepted, lastResp = false, nil
+                for _ = 1, 2 do
+                    if not farmRunning or farmMode ~= "Farm Level" then return end
+                    if HasQuest() then accepted = true break end
+                    local okReq, resp = pcall(function()
+                        return CommF:InvokeServer("StartQuest", tostring(quest.QuestName), quest.Id)
+                    end)
+                    lastResp = resp
+                    task.wait(1)
+                    if HasQuest() or (okReq and (resp == 0 or resp == true)) then
+                        accepted = true
+                        break
+                    end
+                end
+
+                if accepted then
+                    questState.pendingMob    = quest.Mob
+                    questState.pendingUntil  = tick() + 2.5
+                    questState.nextRequestAt = tick() + 15
+                    FarmStatus:Set("Status: Đã nhận quest → " .. tostring(quest.Mob) .. " ✅")
+                else
+                    -- Nhận thất bại: không đứng chờ ở NPC, đánh không quest rồi thử lại sau 30s
+                    questState.nextRequestAt = tick() + 30
+                    FarmStatus:Set("Status: Không nhận được quest (" .. tostring(lastResp) .. "), đánh không quest")
+                end
+                return
+            end
+            -- còn lại: đang giãn nhịp sau khi nhận / sau khi nhận thất bại → đánh bình thường
+
+            -- ===== TÌM MOB =====
+            local mob = FindNearestMob({ target })
+            if not mob then
+                -- Chưa thấy mob → bay lên Y+60 trên spawn point của loại mob này (TeleportSpawnMob).
+                -- Tới trong 100 studs mà vẫn không thấy mob thì đánh dấu bỏ qua điểm đó, sang điểm kế.
+                local part, total = FindSpawnPart(target, hrp.Position, ignoredSpawns)
+                if part then
+                    if (part.Position - hrp.Position).Magnitude <= 100 then
+                        ignoredSpawns[part] = true
+                        task.wait(0.25)
+                    else
+                        BnnToTarget(part.CFrame * CFrame.new(0, 60, 0))
+                    end
+                    FarmStatus:Set("Status: Flying to " .. target .. " spawn...")
+                elseif total > 0 then
+                    -- đã ghé hết các điểm spawn mà chưa thấy → xoá cờ bỏ qua rồi thử lại (DeleteIgnoredMobSpawn)
+                    ignoredSpawns = {}
+                    FarmStatus:Set("Status: Searching " .. target .. "...")
+                    task.wait(0.5)
+                else
+                    -- không có spawn part nào khớp tên (khác bnn): bay về khu NPC quest chờ mob
+                    BnnToTarget(CFrame.new(npcPos) * CFrame.new(0, 60, 0))
+                    FarmStatus:Set("Status: Chờ " .. target .. " (không có spawn point), ở khu NPC...")
+                end
+                return
+            end
+
+            local mobHum = mob:FindFirstChildOfClass("Humanoid")
+            local mobHrp = mob:FindFirstChild("HumanoidRootPart")
+            if not mobHum or not mobHrp or mobHum.Health <= 0 then return end
+
+            FarmStatus:Set("Status: Farming → " .. mob.Name .. " (Lv " .. level .. ")")
+
+            -- ===== ĐÁNH: repeat until mob chết (bnn StartFarm) =====
+            repeat
+                task.wait()
+
+                local c2   = lp.Character
+                local hum2 = c2 and c2:FindFirstChildOfClass("Humanoid")
+                local hrp2 = c2 and c2:FindFirstChild("HumanoidRootPart")
+                if not hum2 or hum2.Health <= 0 or not hrp2 then break end
+
+                UpdateHover(mob, mobHum)
+                SizePart(mob)
+                pcall(BringMob, mob)
+                ClickM1(mob)
+                BnnToTarget(mobHrp.CFrame * CFrame.new(0, hover.y, 0))
+
+            until not farmRunning
+                or farmMode ~= "Farm Level"
+                or not mob.Parent
+                or mobHum.Health <= 0
         end)
 
-        if not ok then task.wait(0.5) end
+        if not ok then
+            FarmStatus:Set("Status: Retrying...")
+            task.wait(0.5)
+        end
     end
+
+    FarmStatus:Set("Status: Idle")
 end
 
 -- =====================================================
@@ -1432,7 +1649,6 @@ end
 --        toTarget(mob.HumanoidRootPart.CFrame * CFrame.new(7, 20, 0))
 --      until mob chết (bnn line 7735)
 -- =====================================================
-local StartFarm -- forward declare để farmBonesLoop tắt được toggle
 local autoQuestEnabled = false -- nút "Auto Quest": bật thì farm bones mới nhận nhiệm vụ
 
 local function farmBonesLoop()
