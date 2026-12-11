@@ -11,7 +11,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-    OpeningAnimation  = true, -- Bật hiệu ứng mở menu
 })
 
 -- SERVICES
@@ -91,21 +90,56 @@ pcall(function()
     GuideModule = require(game:GetService("ReplicatedStorage"):WaitForChild("GuideModule", 10))
 end)
 
-local function HasQuest()
+-- Tiến độ quest đọc từ khung đang theo dõi, ví dụ "Defeat 8 Bandits (3/8)" → 3, 8
+local function TrackedQuestProgress()
+    local ok, cur, need = pcall(function()
+        local tracked = lp.PlayerGui:FindFirstChild("TrackedQuestFrame")
+        if not tracked then return nil end
+        local text = ""
+        for _, d in ipairs(tracked:GetDescendants()) do
+            if d:IsA("TextLabel") then text = text .. " " .. d.Text end
+        end
+        text = text:gsub("<[^>]+>", "") -- bỏ thẻ rich text
+        local x, y = text:match("%((%d+)%s*/%s*(%d+)%)")
+        if x then return tonumber(x), tonumber(y) end
+        return nil
+    end)
+    if ok then return cur, need end
+    return nil
+end
+
+-- Ba tín hiệu: G = dữ liệu GuideModule, T = khung theo dõi còn "(a/b)" với a < b, U = GUI cũ Main.Quest
+local function QuestSignals()
+    local g, t, u = false, false, false
     if GuideModule then
         local ok, active = pcall(function()
             local data = GuideModule.Data
             return data ~= nil and data.QuestData ~= nil
         end)
-        if ok then return active == true end
+        g = ok and active == true
     end
-    -- GuideModule không đọc được: dùng GUI quest
-    local ok, result = pcall(function()
+    local cur, need = TrackedQuestProgress()
+    t = cur ~= nil and need ~= nil and cur < need
+    pcall(function()
         local main = lp.PlayerGui:FindFirstChild("Main")
         local questGui = main and main:FindFirstChild("Quest")
-        return questGui and questGui.Visible
+        u = (questGui and questGui.Visible) == true
     end)
-    return ok and result == true
+    return g, t, u
+end
+
+local function QuestSignalText()
+    local g, t, u = QuestSignals()
+    return string.format("[G%d T%d U%d]", g and 1 or 0, t and 1 or 0, u and 1 or 0)
+end
+
+-- Còn quest nếu GuideModule HOẶC khung theo dõi còn báo đang làm dở. Chỉ coi là hết quest khi cả hai
+-- cùng báo hết (một tín hiệu chập chờn không đủ). GUI cũ chỉ tin khi không đọc được hai nguồn kia.
+local function HasQuest()
+    local g, t, u = QuestSignals()
+    if g or t then return true end
+    if not GuideModule and not lp.PlayerGui:FindFirstChild("TrackedQuestFrame") then return u end
+    return false
 end
 
 -- Tên mob của quest đang chạy, nil nếu không có quest
@@ -884,7 +918,7 @@ local function DetectPartMobBring(mobName, mob)
     local want = CleanMobName(mobName) or mobName
     local best, bestDist = nil, math.huge
     for _, p in ipairs(GetSpawnParts()) do
-        if p.Parent and (CleanMobName(p.Name) == want
+        if (CleanMobName(p.Name) == want
             or CleanMobName(p:GetAttribute("DisplayName")) == want
             or p.Name == mobName) then
             local d = (hrp.Position - p.Position).Magnitude
@@ -1447,7 +1481,7 @@ local function FindSpawnPart(mobName, fromPos, ignored)
     local want = CleanMobName(mobName) or mobName
     local best, bestDist, total = nil, math.huge, 0
     for _, p in ipairs(GetSpawnParts()) do
-        if p.Parent and (CleanMobName(p.Name) == want
+        if (CleanMobName(p.Name) == want
             or CleanMobName(p:GetAttribute("DisplayName")) == want) then
             total = total + 1
             if not ignored[p] then
@@ -1475,7 +1509,7 @@ local function farmLevelLoop()
     end
 
     -- Trạng thái nhận quest (bnn LevelFarmController: NextQuestRequestAt / PendingMob / PendingUntil)
-    local questState    = { nextRequestAt = 0, pendingMob = nil, pendingUntil = 0, nextAbandonAt = 0 }
+    local questState    = { nextRequestAt = 0, pendingMob = nil, pendingUntil = 0, nextAbandonAt = 0, acceptedAt = 0, seenActive = false, lastActiveAt = 0, lastActiveMob = nil }
     local ignoredSpawns = {} -- spawn part đã ghé mà không thấy mob (bnn: cờ "Ignored")
     local hover         = { mob = nil, hp = 0, t = 0, y = 20 }
 
@@ -1520,25 +1554,30 @@ local function farmLevelLoop()
             --   đang có quest → đánh đúng mob của quest; không phải quest tốt nhất cho level thì bỏ để nhận lại
             --   vừa nhận      → đánh luôn mob của quest trong 2.5s chờ dữ liệu cập nhật
             --   chưa có quest → bay tới NPC, tới nơi thì StartQuest (TakeQuestLevel)
-            if HasQuest() then
-                local active = ActiveQuestMob()
-                if active and not table.find(quest.Mobs, active) then
-                    -- bnn ReconcileQuest: quest đang chạy không khớp quest tốt nhất theo level
-                    if tick() >= questState.nextAbandonAt then
-                        questState.nextAbandonAt = tick() + 5
-                        questState.nextRequestAt = 0
-                        pcall(function() CommF:InvokeServer("AbandonQuest") end)
-                        FarmStatus:Set("Status: Đổi quest theo level...")
-                    end
-                    return
-                end
-                target = active or quest.Mob
+            -- "Đang có quest" = còn tín hiệu quest, hoặc vừa mất tín hiệu chưa tới 3s.
+            -- Tín hiệu chập chờn không được coi là đã xong quest, để không bay về NPC giữa chừng.
+            local hasNow = HasQuest()
+            if hasNow then
+                questState.lastActiveAt  = tick()
+                questState.lastActiveMob = ActiveQuestMob() or questState.lastActiveMob
+            end
+            local questActive = hasNow or tick() - questState.lastActiveAt < 3
+
+            if questActive then
+                questState.seenActive = true
+                -- Đánh tiếp mob của quest đang chạy cho tới khi hoàn thành. Không bỏ quest giữa chừng dù đã
+                -- lên level; xong quest rồi mới nhận quest tốt nhất cho level hiện tại.
+                target = questState.lastActiveMob or quest.Mob
             elseif questState.pendingMob and tick() < questState.pendingUntil then
                 target = questState.pendingMob
-            elseif tick() >= questState.nextRequestAt then
+            -- Watchdog: đã nhận thành công (server phản hồi) mà dữ liệu quest chưa từng báo active
+            -- trong 90s → tín hiệu quest không đáng tin, đừng quay về NPC liên tục, cứ đánh tiếp
+            elseif tick() >= questState.nextRequestAt
+                and not (questState.acceptedAt > 0 and not questState.seenActive
+                         and tick() - questState.acceptedAt < 90) then
                 if (npcPos - hrp.Position).Magnitude > 8 then
                     BnnToTarget(CFrame.new(npcPos) * CFrame.new(0, 4, 2), true)
-                    FarmStatus:Set("Status: Flying to Quest NPC (" .. tostring(quest.Name) .. ")...")
+                    FarmStatus:Set("Status: Flying to Quest NPC (" .. tostring(quest.Name) .. ") " .. QuestSignalText())
                     return
                 end
 
@@ -1564,6 +1603,9 @@ local function farmLevelLoop()
                     questState.pendingMob    = quest.Mob
                     questState.pendingUntil  = tick() + 2.5
                     questState.nextRequestAt = tick() + 15
+                    questState.acceptedAt   = tick()
+                    questState.seenActive   = false
+                    questState.lastActiveMob = nil
                     FarmStatus:Set("Status: Đã nhận quest → " .. tostring(quest.Mob) .. " ✅")
                 else
                     -- Nhận thất bại: không đứng chờ ở NPC, đánh không quest rồi thử lại sau 30s
@@ -1676,7 +1718,7 @@ local function farmBonesLoop()
     }
 
     -- Trạng thái nhận quest (bnn LevelFarmController: NextQuestRequestAt / PendingMob / PendingUntil)
-    local questState = { nextRequestAt = 0, pendingMob = nil, pendingUntil = 0, nextAbandonAt = 0 }
+    local questState = { nextRequestAt = 0, pendingMob = nil, pendingUntil = 0, nextAbandonAt = 0, acceptedAt = 0, seenActive = false, lastActiveAt = 0, lastActiveMob = nil }
 
     -- Chọn quest HauntedQuest2 theo level (bnn line 1627-1640):
     --   2025-2049 → #1 Demonic Soul, từ 2050 trở lên → #2 Posessed Mummy
@@ -1746,10 +1788,18 @@ local function farmBonesLoop()
             local targets = BONE_MOBS
             if autoQuestEnabled then
                 local quest = GetBoneQuest()
+                local hasNow = HasQuest()
+                if hasNow then
+                    questState.lastActiveAt  = tick()
+                    questState.lastActiveMob = ActiveQuestMob() or questState.lastActiveMob
+                end
+                -- tín hiệu chập chờn (mất < 3s) không được coi là đã xong quest
+                local questActive = hasNow or tick() - questState.lastActiveAt < 3
                 if not quest then
                     FarmStatus:Set("Status: Auto Quest cần level >= 2025, đang đánh không quest")
-                elseif HasQuest() then
-                    local active = ActiveQuestMob()
+                elseif questActive then
+                    questState.seenActive = true
+                    local active = questState.lastActiveMob
                     if active and not table.find(BONE_MOBS, active) then
                         -- quest không thuộc khu bones → bỏ để nhận lại đúng quest (bnn ReconcileQuest)
                         if tick() >= questState.nextAbandonAt then
@@ -1762,10 +1812,14 @@ local function farmBonesLoop()
                     targets = { active or quest.Mob }
                 elseif questState.pendingMob and tick() < questState.pendingUntil then
                     targets = { questState.pendingMob }
-                elseif tick() >= questState.nextRequestAt then
+                -- Watchdog: đã nhận thành công (server phản hồi) mà dữ liệu quest chưa từng báo active
+                -- trong 90s → tín hiệu quest không đáng tin, đừng quay về NPC liên tục, cứ đánh tiếp
+                elseif tick() >= questState.nextRequestAt
+                    and not (questState.acceptedAt > 0 and not questState.seenActive
+                             and tick() - questState.acceptedAt < 90) then
                     if (QUEST_NPC_CF.Position - hrp.Position).Magnitude > 8 then
                         BnnToTarget(QUEST_NPC_CF * CFrame.new(0, 4, 2), true)
-                        FarmStatus:Set("Status: Flying to Quest NPC...")
+                        FarmStatus:Set("Status: Flying to Quest NPC... " .. QuestSignalText())
                         return
                     end
 
@@ -1780,6 +1834,9 @@ local function farmBonesLoop()
                         questState.pendingMob    = quest.Mob
                         questState.pendingUntil  = tick() + 2.5
                         questState.nextRequestAt = tick() + 15
+                        questState.acceptedAt   = tick()
+                        questState.seenActive   = false
+                        questState.lastActiveMob = nil
                         FarmStatus:Set("Status: Đã nhận quest → " .. quest.Mob .. " ✅")
                     else
                         -- Nhận thất bại: không đứng chờ ở NPC, đánh không quest rồi thử lại sau 30s
