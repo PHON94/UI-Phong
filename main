@@ -7,18 +7,10 @@ local Window = Library:CreateWindow({
     Theme             = "Aurora",
     Width             = 540,
     Height            = 390,
-
     LiquidGlass       = true,
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-    OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {1, 1, 1},
-    TabBatchDelay       = 8,
-    TabRevealStagger    = 10,
 })
 
 -- SERVICES
@@ -34,6 +26,7 @@ local CommF = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("CommF_")
 local StatusTab      = Window:CreateTab("Status")
 local FarmingTab     = Window:CreateTab("Farming")
 local SettingFarmTab = Window:CreateTab("Setting Farm")
+local SkillTab       = Window:CreateTab("Hold and Select Skill")
 
 
 -- SHARED UTILS
@@ -1203,6 +1196,225 @@ do
     })
 end
 
+-- =====================================================
+-- TAB: HOLD AND SELECT SKILL
+-- Port từ Hold_Select_Skill_extract.lua + bản đọc được trong bnn (line 6789-6830, 7218-7380).
+--   Select Skills : chọn phím dùng cho từng loại vũ khí (Melee Z/X/C, Sword Z/X, Gun Z/X,
+--                   Blox Fruit Z/X/C/V/F). Mặc định chọn hết (EnsureAllTrueDefaults).
+--   Hold Skills   : "Use skill fast dont hold" (giữ phím 0.05s) và thời gian giữ từng phím (0-5s, mặc định 0.5s).
+--   Cách bấm      : SendKeyEvent(true) → chờ thời gian giữ → SendKeyEvent(false)
+--   Sẵn sàng      : khung PlayerGui.Main.Skills[tên tool][phím] có Cooldown đủ điều kiện (xem IsSkillReady)
+-- Khác bản gốc:
+--   * Thư viện UI chỉ có dropdown chọn một giá trị nên "chọn nhiều phím" làm bằng công tắc cho từng phím.
+--   * Slider làm tròn số nguyên nên thời gian giữ tính theo bước 0.1s (giá trị 5 = 0.5s).
+--   * AutoAllSkill gốc dùng biến holdskill chưa từng được gán (file extract đã ghi chú), nên ở đây dùng
+--     thời gian giữ của đúng phím như FarmMastery.
+--   * Bấm skill chạy nền, không chặn vòng farm trong lúc giữ phím.
+--   * Chưa lưu cài đặt vào file (bnn có SaveSettings).
+-- Không port: aim skill trái vào mục tiêu (hook chuột nằm ở phần khác của bnn), các nhánh riêng của
+--   FarmMastery (Control, Buddha, Diamond, Falcon), ShootM1.
+-- =====================================================
+local UseFarmSkills = function() end -- được gán trong khối bên dưới; vòng farm gọi khi đang đánh
+
+do
+    local VIM   = game:GetService("VirtualInputManager")
+    local WHITE = Color3.new(1, 1, 1)
+
+    local GROUPS = { "Melee", "Sword", "Gun", "Blox Fruit" } -- thứ tự hiển thị như ảnh
+    local SKILL_KEYS = {
+        ["Melee"]      = { "Z", "X", "C" },
+        ["Sword"]      = { "Z", "X" },
+        ["Gun"]        = { "Z", "X" },
+        ["Blox Fruit"] = { "Z", "X", "C", "V", "F" },
+    }
+    -- AutoAllSkill (bnn line 7353): equip theo thứ tự này để game tạo khung skill...
+    local EQUIP_ORDER = { "Melee", "Sword", "Blox Fruit", "Gun" }
+    -- ...còn khi chọn skill để bấm thì ưu tiên theo thứ tự này
+    local READY_ORDER = { "Melee", "Sword", "Gun", "Blox Fruit" }
+
+    local selected, hold = {}, {}
+    for _, tip in ipairs(GROUPS) do
+        selected[tip], hold[tip] = {}, {}
+        for _, key in ipairs(SKILL_KEYS[tip]) do
+            selected[tip][key] = true -- mặc định chọn hết
+            hold[tip][key]     = 0.5  -- giây giữ phím mặc định
+        end
+    end
+
+    local fastSkill, autoAll, farmSkills = false, false, false
+    local skillBusy = false
+
+    -- ---------- Kiểm tra hồi chiêu ----------
+    local function SkillFrameOf(tool)
+        local main   = lp.PlayerGui:FindFirstChild("Main")
+        local skills = main and main:FindFirstChild("Skills")
+        return skills and skills:FindFirstChild(tool.Name)
+    end
+
+    -- Điều kiện sẵn sàng của bnn (line 7221-7224, 7339-7345):
+    --   (chữ trắng và Cooldown.Size == (0,0,1,-1)) hoặc Cooldown.Size == (1,0,1,-1)
+    local function IsSkillReady(frame)
+        if not frame or not frame:IsA("Frame") or frame.Name == "Template" then return false end
+        local ok, ready = pcall(function()
+            local size = frame.Cooldown.Size
+            return (frame.Title.TextColor3 == WHITE and size == UDim2.new(0, 0, 1, -1))
+                or size == UDim2.new(1, 0, 1, -1)
+        end)
+        return ok and ready == true
+    end
+
+    -- Phím đã chọn và đang sẵn sàng của một vũ khí (duyệt theo thứ tự phím cho ổn định).
+    -- Bỏ skill "Transformation" như CheckCDSkillTransformation. Khác bnn: luôn kiểm tra phím có được chọn
+    -- (do thứ tự ưu tiên toán tử của Lua, bản bnn bỏ qua việc chọn khi Cooldown đầy).
+    local function FindReadyKey(tool)
+        local keys = SKILL_KEYS[tool.ToolTip]
+        local pick = selected[tool.ToolTip]
+        local frame = SkillFrameOf(tool)
+        if not keys or not pick or not frame then return nil end
+        for _, key in ipairs(keys) do
+            if pick[key] then
+                local f = frame:FindFirstChild(key)
+                if f and IsSkillReady(f) then
+                    local okT, title = pcall(function() return f.Title.Text end)
+                    if not (okT and string.find(title, "Transformation")) then
+                        return key
+                    end
+                end
+            end
+        end
+        return nil
+    end
+
+    -- ---------- Bấm skill ----------
+    local function PressSkill(key, tip)
+        local code = Enum.KeyCode[key]
+        if not code then return end
+        local holdTime = fastSkill and 0.05 or (hold[tip] and hold[tip][key]) or 0.5
+        pcall(function() VIM:SendKeyEvent(true, code, false, game) end)
+        task.wait(holdTime)
+        pcall(function() VIM:SendKeyEvent(false, code, false, game) end)
+    end
+
+    local SkillStatus -- label ở dưới
+
+    -- Chạy nền để vòng farm không bị đứng trong lúc giữ phím; đang bấm dở thì bỏ qua lượt này
+    local function PressSkillAsync(key, tip)
+        if skillBusy then return false end
+        skillBusy = true
+        task.spawn(function()
+            PressSkill(key, tip)
+            skillBusy = false
+            pcall(function() SkillStatus:Set("Last skill: " .. tip .. " " .. key) end)
+        end)
+        return true
+    end
+
+    -- ---------- AutoAllSkill (bnn line 7353-7396) ----------
+    local function AutoAllSkillStep()
+        local char = lp.Character
+        local hum  = char and char:FindFirstChildOfClass("Humanoid")
+        if not hum or hum.Health <= 0 then return end
+
+        local tools = {}
+        for _, tip in ipairs(GROUPS) do tools[tip] = NameWeapon(tip) end
+
+        -- Vũ khí nào chưa có khung skill thì equip để game tạo, xong lượt này
+        for _, tip in ipairs(EQUIP_ORDER) do
+            local tool = tools[tip]
+            if tool and not SkillFrameOf(tool) then
+                pcall(function() hum:EquipTool(tool) end)
+                return
+            end
+        end
+
+        -- Vũ khí đầu tiên có phím đã chọn đang sẵn sàng: cầm nó lên rồi bấm
+        for _, tip in ipairs(READY_ORDER) do
+            local tool = tools[tip]
+            local key  = tool and FindReadyKey(tool)
+            if key then
+                if tool.Parent ~= char then
+                    pcall(function() hum:EquipTool(tool) end)
+                end
+                if tool.Parent == char then
+                    PressSkillAsync(key, tip)
+                end
+                return
+            end
+        end
+    end
+
+    -- ---------- Dùng skill trong lúc farm ----------
+    -- Chỉ dùng phím của loại vũ khí đang chọn để farm và đang cầm trên tay (không đổi vũ khí,
+    -- vì ClickM1 đang equip vũ khí đó mỗi frame). Tương ứng sharedState26 / FarmMastery của bnn.
+    UseFarmSkills = function()
+        if not farmSkills or skillBusy then return end
+        local char     = lp.Character
+        local category = (SelectedWeapon and SelectedWeapon:Get()) or "Melee"
+        local tool     = char and char:FindFirstChildOfClass("Tool")
+        if not tool or tool.ToolTip ~= category then return end
+        local key = FindReadyKey(tool)
+        if key then PressSkillAsync(key, category) end
+    end
+
+    -- =====================================================
+    -- GIAO DIỆN
+    -- =====================================================
+    local SelectSection = SkillTab:CreateSection("Select Skills")
+    for _, tip in ipairs(GROUPS) do
+        SelectSection:CreateLabel({ Name = "Select Skills " .. tip .. ":" })
+        for _, key in ipairs(SKILL_KEYS[tip]) do
+            SelectSection:CreateToggle({
+                Name     = tip .. " • " .. key,
+                Default  = true,
+                Callback = function(v) selected[tip][key] = v == true end,
+            })
+        end
+    end
+
+    local HoldSection = SkillTab:CreateSection("Hold Skills")
+    HoldSection:CreateToggle({
+        Name     = "Use skill fast dont hold",
+        Default  = false,
+        Callback = function(v) fastSkill = v == true end,
+    })
+    for _, tip in ipairs(GROUPS) do
+        HoldSection:CreateLabel({ Name = "Set Delay " .. tip .. ":" })
+        for _, key in ipairs(SKILL_KEYS[tip]) do
+            HoldSection:CreateSlider({
+                Name     = tip .. " " .. key .. " hold (x0.1s)",
+                Min      = 0,
+                Max      = 50,
+                Default  = 5, -- 0.5s
+                Callback = function(v) hold[tip][key] = math.max(0, v) / 10 end,
+            })
+        end
+    end
+
+    local UseSection = SkillTab:CreateSection("Use Skills")
+    SkillStatus = UseSection:CreateLabel({ Name = "Last skill: —" })
+
+    UseSection:CreateToggle({
+        Name     = "Auto All Skill",
+        Default  = false,
+        Callback = function(enabled)
+            autoAll = enabled == true
+            if not autoAll then return end
+            task.spawn(function()
+                while autoAll and not Window.Destroyed do
+                    pcall(AutoAllSkillStep)
+                    task.wait(0.1)
+                end
+            end)
+        end,
+    })
+
+    UseSection:CreateToggle({
+        Name     = "Use Skills While Farming",
+        Default  = false,
+        Callback = function(enabled) farmSkills = enabled == true end,
+    })
+end
+
 local farmMode = nil
 local tradeRunning = false
 local tradeThread = nil
@@ -2152,6 +2364,7 @@ local function farmLevelLoop()
                 SizePart(mob)
                 pcall(BringMob, mob)
                 ClickM1(mob)
+                pcall(UseFarmSkills)
                 BnnToTarget(mobHrp.CFrame * CFrame.new(0, hover.y, 0))
 
             until not farmRunning
@@ -2391,6 +2604,7 @@ local function farmBonesLoop()
 
                 -- ClickM1: attack mob (bnn line 7724)
                 ClickM1(mob)
+                pcall(UseFarmSkills)
 
                 -- toTarget lên đầu mob (bnn line 7729-7733)
                 BnnToTarget(mobHrp.CFrame * CFrame.new(0, 20, 0))
