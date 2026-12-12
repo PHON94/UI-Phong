@@ -7,11 +7,18 @@ local Window = Library:CreateWindow({
     Theme             = "Aurora",
     Width             = 540,
     Height            = 390,
+
     LiquidGlass       = true,
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-    OpeningAnimation  = true, -- Bật hiệu ứng mở menu
+    OpeningAnimation  = true,
+
+    -- Tab loading
+    TabStaggeredLoading = true,
+    TabBatchSizes       = {3, 5, 4},
+    TabBatchDelay       = 0.62,
+    TabRevealStagger    = 0.085,
 })
 
 -- SERVICES
