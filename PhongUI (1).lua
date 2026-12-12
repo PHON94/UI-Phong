@@ -1,6 +1,7 @@
 --[[
-    PhongUI Aurora Crystal v1.17
+    PhongUI Aurora Crystal v1.18
     UI-only library for Roblox Studio experiences you own or are authorized to develop.
+    v1.18: Adds a collapsible multi-group Skill Selector UI with X/C/Z/V/F selection states.
     v1.17: Adds per-wave tab batch sizing during the cinematic intro (e.g. 3 tabs, then 5).
     v1.16: Deploys tab groups visibly during the cinematic intro and tracks live tab progress.
     v1.14: Adds a metallic-gold action row with a right-aligned pill Click button and reactive lighting.
@@ -2580,6 +2581,421 @@ function PhongUI:CreateWindow(options)
                 return selectionBoxApi
             end
 
+            -- Compact multi-group skill selector. This is a UI-only control:
+            -- it stores selection state and reports it through the optional callback.
+            function api:CreateSkillSelector(control)
+                control = control or {}
+
+                local skillNames = type(control.Skills) == "table" and control.Skills or {"X", "C", "Z", "V", "F"}
+                local groupDefinitions = {
+                    {Key = "Melee", Label = "Select Skills Melee:"},
+                    {Key = "Sword", Label = "Select Skills Sword:"},
+                    {Key = "Gun", Label = "Select Skills Gun:"},
+                    {Key = "BloxFruit", Label = "Select Skills Blox Fruit:"},
+                }
+                local defaults = type(control.Defaults) == "table" and control.Defaults or {}
+                local expandedConfig = control.ExpandedGroups
+                local compactHeight = 38
+                local optionHeight = 30
+                local optionGap = 4
+                local panelPadding = 10
+                local panelHeight = panelPadding + (#skillNames * optionHeight)
+                    + (math.max(0, #skillNames - 1) * optionGap)
+
+                local selector = make("Frame", {
+                    Name = "SkillSelector",
+                    BackgroundTransparency = 1,
+                    BorderSizePixel = 0,
+                    Size = UDim2.new(1, 0, 0, 0),
+                    AutomaticSize = Enum.AutomaticSize.Y,
+                    LayoutOrder = 1 + #section:GetChildren(),
+                }, section)
+
+                local selectorLayout = make("UIListLayout", {
+                    Padding = UDim.new(0, 7),
+                    SortOrder = Enum.SortOrder.LayoutOrder,
+                }, selector)
+
+                local selectorHeading = textLabel(
+                    selector,
+                    tostring(control.Name or "Setting Hold and Select Skill"),
+                    13,
+                    theme.Text,
+                    Enum.Font.GothamBold
+                )
+                selectorHeading.Size = UDim2.new(1, 0, 0, 21)
+                selectorHeading.LayoutOrder = 0
+
+                local values = {}
+                local groupControls = {}
+
+                local function copyValues()
+                    local result = {}
+                    for groupKey, skillValues in pairs(values) do
+                        result[groupKey] = {}
+                        for skillName, enabled in pairs(skillValues) do
+                            result[groupKey][skillName] = enabled
+                        end
+                    end
+                    return result
+                end
+
+                local function getDefaultFor(groupKey, skillName)
+                    local groupDefaults = defaults[groupKey]
+                    if type(groupDefaults) == "boolean" then
+                        return groupDefaults
+                    end
+                    if type(groupDefaults) == "table" then
+                        if type(groupDefaults[skillName]) == "boolean" then
+                            return groupDefaults[skillName]
+                        end
+                        for _, selectedName in ipairs(groupDefaults) do
+                            if selectedName == skillName then
+                                return true
+                            end
+                        end
+                        return false
+                    end
+                    return control.Default == true
+                end
+
+                local function shouldStartExpanded(groupKey)
+                    if expandedConfig == nil then
+                        return groupKey == "BloxFruit"
+                    end
+                    if type(expandedConfig) == "string" then
+                        return expandedConfig == groupKey
+                    end
+                    if type(expandedConfig) == "table" then
+                        if expandedConfig[groupKey] ~= nil then
+                            return expandedConfig[groupKey] == true
+                        end
+                        for _, requestedGroup in ipairs(expandedConfig) do
+                            if requestedGroup == groupKey then
+                                return true
+                            end
+                        end
+                    end
+                    return false
+                end
+
+                local function refreshSkill(groupKey, skillName)
+                    local group = groupControls[groupKey]
+                    local row = group and group.Rows[skillName]
+                    if not row then return end
+
+                    local enabled = values[groupKey][skillName] == true
+                    tween(row.Button, 0.18, {
+                        BackgroundColor3 = enabled
+                            and theme.Accent:Lerp(theme.Surface2, 0.62)
+                            or theme.Surface,
+                    }, Enum.EasingStyle.Sine)
+                    tween(row.Outline, 0.18, {
+                        Color = enabled and theme.Accent or theme.Stroke,
+                        Transparency = enabled and 0.18 or 0.78,
+                    }, Enum.EasingStyle.Sine)
+                    row.Label.TextColor3 = enabled and theme.Text or theme.Muted
+                    row.Check.Text = enabled and "✓" or ""
+                    row.Check.TextColor3 = theme.Text
+                end
+
+                local function setSkill(groupKey, skillName, nextValue, fireCallback)
+                    if not values[groupKey] or values[groupKey][skillName] == nil then
+                        return false
+                    end
+
+                    values[groupKey][skillName] = nextValue == true
+                    refreshSkill(groupKey, skillName)
+
+                    if fireCallback ~= false and type(control.Callback) == "function" then
+                        task.spawn(
+                            control.Callback,
+                            groupKey,
+                            skillName,
+                            values[groupKey][skillName],
+                            copyValues()
+                        )
+                    end
+                    return true
+                end
+
+                for groupIndex, groupDefinition in ipairs(groupDefinitions) do
+                    local groupKey = groupDefinition.Key
+                    values[groupKey] = {}
+
+                    for _, skillName in ipairs(skillNames) do
+                        values[groupKey][skillName] = getDefaultFor(groupKey, skillName)
+                    end
+
+                    local groupHolder = make("Frame", {
+                        Name = "SkillGroup_" .. groupKey,
+                        BackgroundTransparency = 1,
+                        BorderSizePixel = 0,
+                        Size = UDim2.new(1, 0, 0, compactHeight),
+                        ClipsDescendants = true,
+                        LayoutOrder = groupIndex,
+                    }, selector)
+
+                    local header = make("TextButton", {
+                        Name = "SkillGroupHeader",
+                        AutoButtonColor = false,
+                        BackgroundColor3 = theme.Surface2,
+                        BackgroundTransparency = 0.16,
+                        BorderSizePixel = 0,
+                        Size = UDim2.new(1, 0, 0, compactHeight),
+                        Text = "",
+                    }, groupHolder)
+                    corner(header, 9)
+                    local headerOutline, headerGradient = applyGlass(header, theme, {
+                        BackgroundTransparency = 0.16,
+                        Tint = 0.065 * glassIntensity,
+                        StrokeTransparency = 0.62,
+                        Animated = glassAnimationEnabled,
+                        AnimateStroke = false,
+                        Speed = 10,
+                    })
+                    addGlassButtonFX(header, theme, {
+                        Outline = headerOutline,
+                        Gradient = headerGradient,
+                        AnimateGradient = false,
+                        Shine = true,
+                        OutlineTransparency = 0.62,
+                        HoverScale = 1.008,
+                        PressScale = 0.985,
+                    })
+
+                    local groupLabel = textLabel(
+                        header,
+                        groupDefinition.Label,
+                        12,
+                        theme.Text,
+                        Enum.Font.GothamBold
+                    )
+                    groupLabel.Position = UDim2.fromOffset(12, 0)
+                    groupLabel.Size = UDim2.new(1, -52, 1, 0)
+                    groupLabel.ZIndex = header.ZIndex + 2
+
+                    local arrow = textLabel(header, "›", 21, theme.Text, Enum.Font.GothamMedium)
+                    arrow.TextXAlignment = Enum.TextXAlignment.Center
+                    arrow.Position = UDim2.new(1, -36, 0, 0)
+                    arrow.Size = UDim2.fromOffset(28, compactHeight)
+                    arrow.ZIndex = header.ZIndex + 2
+
+                    local panel = make("Frame", {
+                        Name = "SkillOptionsPanel",
+                        Position = UDim2.fromOffset(0, compactHeight + 5),
+                        Size = UDim2.new(1, 0, 0, 0),
+                        BackgroundColor3 = theme.Surface,
+                        BackgroundTransparency = 1,
+                        BorderSizePixel = 0,
+                        ClipsDescendants = true,
+                        Visible = false,
+                    }, groupHolder)
+                    corner(panel, 9)
+                    local panelOutline = applyGlass(panel, theme, {
+                        BackgroundTransparency = 0.14,
+                        Tint = 0.055 * glassIntensity,
+                        StrokeTransparency = 0.62,
+                        Animated = glassAnimationEnabled,
+                        AnimateStroke = false,
+                        Speed = 11,
+                    })
+                    panel.BackgroundTransparency = 1
+                    panelOutline.Transparency = 1
+
+                    -- Keep the glass reflection layers outside the list layout.
+                    local optionsContent = make("Frame", {
+                        Name = "SkillOptionsContent",
+                        BackgroundTransparency = 1,
+                        BorderSizePixel = 0,
+                        Size = UDim2.fromScale(1, 1),
+                    }, panel)
+                    padding(optionsContent, 6, 6, 5, 5)
+                    make("UIListLayout", {
+                        Padding = UDim.new(0, optionGap),
+                        SortOrder = Enum.SortOrder.LayoutOrder,
+                    }, optionsContent)
+
+                    local groupControl = {
+                        Holder = groupHolder,
+                        Header = header,
+                        Arrow = arrow,
+                        Panel = panel,
+                        PanelOutline = panelOutline,
+                        Expanded = false,
+                        Rows = {},
+                    }
+                    groupControls[groupKey] = groupControl
+
+                    for skillIndex, skillNameValue in ipairs(skillNames) do
+                        local skillName = tostring(skillNameValue)
+                        -- Keep state keys consistent with the visible skill labels.
+                        if values[groupKey][skillName] == nil then
+                            values[groupKey][skillName] = getDefaultFor(groupKey, skillName)
+                        end
+
+                        local optionButton = make("TextButton", {
+                            Name = "Skill_" .. skillName:gsub("%W", ""),
+                            AutoButtonColor = false,
+                            BackgroundColor3 = theme.Surface,
+                            BorderSizePixel = 0,
+                            Size = UDim2.new(1, 0, 0, optionHeight),
+                            Text = "",
+                            LayoutOrder = skillIndex,
+                        }, optionsContent)
+                        corner(optionButton, 7)
+                        local optionOutline = stroke(optionButton, theme.Stroke, 0.78, 1)
+
+                        local optionLabel = textLabel(
+                            optionButton,
+                            skillName,
+                            12,
+                            theme.Muted,
+                            Enum.Font.GothamBold
+                        )
+                        optionLabel.Position = UDim2.fromOffset(11, 0)
+                        optionLabel.Size = UDim2.new(1, -46, 1, 0)
+
+                        local check = textLabel(
+                            optionButton,
+                            "",
+                            18,
+                            theme.Text,
+                            Enum.Font.GothamBlack
+                        )
+                        check.TextXAlignment = Enum.TextXAlignment.Center
+                        check.Position = UDim2.new(1, -35, 0, 0)
+                        check.Size = UDim2.fromOffset(25, optionHeight)
+
+                        groupControl.Rows[skillName] = {
+                            Button = optionButton,
+                            Outline = optionOutline,
+                            Label = optionLabel,
+                            Check = check,
+                        }
+
+                        optionButton.MouseButton1Click:Connect(function()
+                            setSkill(groupKey, skillName, not values[groupKey][skillName], true)
+                        end)
+                        refreshSkill(groupKey, skillName)
+                    end
+
+                    local expanded = false
+                    local function setExpanded(state, instant)
+                        state = state == true
+                        if expanded == state then return end
+                        expanded = state
+                        groupControl.Expanded = expanded
+
+                        local targetPanelHeight = expanded and panelHeight or 0
+                        local targetHolderHeight = expanded
+                            and (compactHeight + 5 + panelHeight)
+                            or compactHeight
+
+                        if expanded then
+                            panel.Visible = true
+                            if instant then
+                                groupHolder.Size = UDim2.new(1, 0, 0, targetHolderHeight)
+                                panel.Size = UDim2.new(1, 0, 0, targetPanelHeight)
+                                panel.BackgroundTransparency = 0.14
+                                panelOutline.Transparency = 0.62
+                                arrow.Rotation = 90
+                            else
+                                panel.BackgroundTransparency = 1
+                                panelOutline.Transparency = 1
+                                tween(groupHolder, 0.24, {
+                                    Size = UDim2.new(1, 0, 0, targetHolderHeight),
+                                }, Enum.EasingStyle.Quint)
+                                tween(panel, 0.24, {
+                                    Size = UDim2.new(1, 0, 0, targetPanelHeight),
+                                    BackgroundTransparency = 0.14,
+                                }, Enum.EasingStyle.Quint)
+                                tween(panelOutline, 0.22, {Transparency = 0.62})
+                                tween(arrow, 0.2, {Rotation = 90}, Enum.EasingStyle.Quint)
+                            end
+                        else
+                            if instant then
+                                groupHolder.Size = UDim2.new(1, 0, 0, compactHeight)
+                                panel.Size = UDim2.new(1, 0, 0, 0)
+                                panel.BackgroundTransparency = 1
+                                panelOutline.Transparency = 1
+                                arrow.Rotation = 0
+                                panel.Visible = false
+                            else
+                                tween(groupHolder, 0.2, {
+                                    Size = UDim2.new(1, 0, 0, compactHeight),
+                                }, Enum.EasingStyle.Quint)
+                                tween(panel, 0.2, {
+                                    Size = UDim2.new(1, 0, 0, 0),
+                                    BackgroundTransparency = 1,
+                                }, Enum.EasingStyle.Quint)
+                                tween(panelOutline, 0.16, {Transparency = 1})
+                                tween(arrow, 0.2, {Rotation = 0}, Enum.EasingStyle.Quint)
+                                task.delay(0.22, function()
+                                    if not expanded and panel.Parent then
+                                        panel.Visible = false
+                                    end
+                                end)
+                            end
+                        end
+                    end
+
+                    groupControl.SetExpanded = setExpanded
+                    header.MouseButton1Click:Connect(function()
+                        setExpanded(not expanded, false)
+                    end)
+
+                    if shouldStartExpanded(groupKey) then
+                        setExpanded(true, true)
+                    end
+                end
+
+                local selectorApi = {}
+
+                function selectorApi:Get(groupName, skillName)
+                    if groupName == nil then
+                        return copyValues()
+                    end
+                    if values[groupName] == nil then
+                        return nil
+                    end
+                    if skillName == nil then
+                        local groupCopy = {}
+                        for name, enabled in pairs(values[groupName]) do
+                            groupCopy[name] = enabled
+                        end
+                        return groupCopy
+                    end
+                    return values[groupName][skillName]
+                end
+
+                function selectorApi:Set(groupName, skillName, enabled, fireCallback)
+                    return setSkill(groupName, skillName, enabled, fireCallback)
+                end
+
+                function selectorApi:SetGroupExpanded(groupName, state)
+                    local group = groupControls[groupName]
+                    if not group then return false end
+                    group.SetExpanded(state, false)
+                    return true
+                end
+
+                function selectorApi:IsGroupExpanded(groupName)
+                    local group = groupControls[groupName]
+                    return group and group.Expanded or false
+                end
+
+                function selectorApi:SetAll(enabled, fireCallback)
+                    for groupKey, groupValues in pairs(values) do
+                        for skillName in pairs(groupValues) do
+                            setSkill(groupKey, skillName, enabled, fireCallback)
+                        end
+                    end
+                end
+
+                return selectorApi
+            end
+
             function api:CreateTextbox(control)
                 control = control or {}
                 local row = make("Frame", {
@@ -3222,7 +3638,7 @@ function PhongUI:CreateWindow(options)
 end
 
 function PhongUI:GetVersion()
-    return "1.17-AuroraCrystal-CustomTabBatches"
+    return "1.18-AuroraCrystal-SkillSelector"
 end
 
 function PhongUI:GetThemes()
