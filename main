@@ -11,6 +11,13 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
+    OpeningAnimation  = true,
+
+    -- Tab loading
+    TabStaggeredLoading = true,
+    TabBatchSizes       = {1, 1, 1, 1},
+    TabBatchDelay       = 8,
+    TabRevealStagger    = 10,
 })
 
 -- SERVICES
