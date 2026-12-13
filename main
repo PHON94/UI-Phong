@@ -11,13 +11,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-    OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {1, 1, 1, 1},
-    TabBatchDelay       = 8,
-    TabRevealStagger    = 10,
 })
 
 -- SERVICES
@@ -30,10 +23,11 @@ local lp = Players.LocalPlayer
 local CommF = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("CommF_")
 
 -- TABS: Bones tab removed
+-- Thứ tự tab trên thanh bên (trên xuống dưới) = thứ tự tạo
 local StatusTab      = Window:CreateTab("Status")
-local FarmingTab     = Window:CreateTab("Farming")
 local SettingFarmTab = Window:CreateTab("Setting Farm")
 local SkillTab       = Window:CreateTab("Hold and Select Skill")
+local FarmingTab     = Window:CreateTab("Farming")
 
 
 -- SHARED UTILS
@@ -1223,8 +1217,8 @@ end
 --     thời gian giữ của đúng phím như FarmMastery.
 --   * Bấm skill chạy nền, không chặn vòng farm trong lúc giữ phím.
 --   * Chưa lưu cài đặt vào file (bnn có SaveSettings).
--- Không port: aim skill trái vào mục tiêu (hook chuột nằm ở phần khác của bnn), các nhánh riêng của
---   FarmMastery (Control, Buddha, Diamond, Falcon), ShootM1.
+-- Aim: AimAt + InstallAimHook (port hook __namecall của bnn line 21575), chỉ nhắm vào quái đang farm.
+-- Không port: ShootM1, và các phần aim nhắm vào người chơi (Auto Aimbot, Kill players, Select Player).
 -- =====================================================
 local UseFarmSkills = function() end -- được gán trong khối bên dưới; vòng farm gọi khi đang đánh
 local SkillApi = {}                  -- hàm chọn/bấm skill dùng chung với Mastery Farm
@@ -1371,6 +1365,76 @@ do
         if not tool or tool.ToolTip ~= category then return end
         local key = FindReadyKey(tool)
         if key then PressSkillAsync(key, category) end
+    end
+
+    -- =====================================================
+    -- AIM CHO SKILL TRÁI (bnn line 7262, 21575)
+    -- Skill trái gửi vị trí chuột lên server bằng RemoteEvent:FireServer(Vector3 hoặc CFrame). Bnn hook
+    -- __namecall của game, gặp FireServer của remote tên "RemoteEvent" có đúng một tham số Vector3/CFrame
+    -- thì đổi thành getgenv().AimPos. Điểm ngắm đặt ở các chỗ dùng skill trong farm (FarmMastery,
+    -- Use Skills + M1, AutoAllSkill).
+    -- Khác bnn (có chủ ý):
+    --   * Chỉ nhắm vào quái đang farm. Không port Auto Aimbot / Kill players / Select Player.
+    --   * Điểm ngắm chỉ có hiệu lực 0.5s sau lần đặt gần nhất (PhongAimUntil), nên không bị dính điểm cũ
+    --     khi mình tự dùng skill ngoài lúc farm. Bnn bật theo danh sách setting, không có hạn giờ này.
+    --   * Chỉ cài hook khi bật một tính năng skill, và chỉ cài một lần mỗi phiên.
+    -- =====================================================
+    local function AimAt(mob)
+        if not (farmSkills or autoAll or MasteryState.enabled) then return end
+        local hrp = mob and mob:FindFirstChild("HumanoidRootPart")
+        if not hrp then return end
+        local env = getgenv()
+        env.AimPos        = hrp.CFrame
+        env.PhongAimUntil = tick() + 0.5
+    end
+
+    local aimHookState = nil -- nil chưa thử, true đã cài, false executor không hỗ trợ
+    local function InstallAimHook()
+        if aimHookState ~= nil then return aimHookState end
+        if getgenv().__PHONG_AimHooked then
+            aimHookState = true
+            return true
+        end
+
+        local ok = pcall(function()
+            local mt = getrawmetatable(game)
+            local oldNamecall = mt.__namecall
+            setreadonly(mt, false)
+            mt.__namecall = newcclosure(function(self, ...)
+                if getnamecallmethod() == "FireServer" then
+                    local env = getgenv()
+                    local aim = env.AimPos
+                    if aim and (env.PhongAimUntil or 0) > tick() and self.Name == "RemoteEvent"
+                        and tostring(aim.X) ~= "nan" and select("#", ...) == 1 then
+                        local arg = ...
+                        if typeof(arg) == "Vector3" then
+                            return oldNamecall(self, aim.Position)
+                        elseif typeof(arg) == "CFrame" then
+                            return oldNamecall(self, aim)
+                        end
+                    end
+                end
+                return oldNamecall(self, ...)
+            end)
+            setreadonly(mt, true)
+        end)
+
+        aimHookState = ok
+        if ok then getgenv().__PHONG_AimHooked = true end
+        return ok
+    end
+
+    local aimWarned = false
+    local function EnsureAimHook()
+        if InstallAimHook() then return end
+        if not aimWarned then
+            aimWarned = true
+            Window:Notify({
+                Title    = "PhongdzHub",
+                Content  = "Executor không hỗ trợ hook aim (getrawmetatable/newcclosure), skill trái sẽ bắn theo camera.",
+                Duration = 5,
+            })
+        end
     end
 
     -- =====================================================
@@ -1572,6 +1636,7 @@ do
         Callback = function(enabled)
             autoAll = enabled == true
             if not autoAll then return end
+            EnsureAimHook()
             task.spawn(function()
                 while autoAll and not Window.Destroyed do
                     pcall(AutoAllSkillStep)
@@ -1584,12 +1649,17 @@ do
     UseSection:CreateToggle({
         Name     = "Use Skills While Farming",
         Default  = false,
-        Callback = function(enabled) farmSkills = enabled == true end,
+        Callback = function(enabled)
+            farmSkills = enabled == true
+            if farmSkills then EnsureAimHook() end
+        end,
     })
 
     SkillApi.FindReadyKey = FindReadyKey
     SkillApi.PressAsync   = PressSkillAsync
     SkillApi.IsReady      = IsSkillReady
+    SkillApi.AimAt        = AimAt
+    SkillApi.EnsureAimHook = EnsureAimHook
 end
 
 -- =====================================================
@@ -1607,7 +1677,7 @@ end
 --     bản gốc lúc đó không làm gì.
 --   * Gun: không có ShootM1 (không port), nên chỉ dùng skill của súng.
 --   * Bỏ nhánh Settings["Auto Farm Mastery 600 Sword In Inventory"] (file extract ghi là mã chết).
---   * getgenv().AimPos vẫn được gán nhưng script này chưa có hook ngắm đọc nó.
+--   * Aim skill trái: xem SkillApi.AimAt / InstallAimHook trong khối Hold and Select Skill.
 -- =====================================================
 local MasteryStep = function() return false end -- được gán bên dưới; vòng farm gọi mỗi nhịp
 
@@ -2673,6 +2743,7 @@ local function farmLevelLoop()
                 end
                 SizePart(mob)
                 pcall(BringMob, mob)
+                pcall(SkillApi.AimAt, mob) -- điểm ngắm cho skill trái (chỉ khi đang bật tính năng skill)
                 -- Mastery Farm: máu mob <= ngưỡng thì dùng vũ khí mastery thay cho vũ khí farm
                 if not MasteryStep(mob) then
                     ClickM1(mob)
@@ -2915,6 +2986,7 @@ local function farmBonesLoop()
                 -- Bọc pcall để lỗi ở đây không làm mất lượt đánh.
                 pcall(BringMob, mob)
 
+                pcall(SkillApi.AimAt, mob) -- điểm ngắm cho skill trái (chỉ khi đang bật tính năng skill)
                 -- Mastery Farm: máu mob <= ngưỡng thì dùng vũ khí mastery thay cho vũ khí farm
                 if not MasteryStep(mob) then
                     -- ClickM1: attack mob (bnn line 7724)
@@ -3091,6 +3163,7 @@ MasterySection:CreateToggle({
             MasteryState.active = false
             return
         end
+        SkillApi.EnsureAimHook()
         if not NameWeapon(MasteryState.method) then
             Window:Notify({
                 Title   = "PhongdzHub",
