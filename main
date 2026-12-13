@@ -11,13 +11,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-    OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {1, 1, 1, 1},
-    TabBatchDelay       = 8,
-    TabRevealStagger    = 10,
 })
 
 -- SERVICES
@@ -260,6 +253,10 @@ end
 
 -- Weapon selection follows Banana Cat's ToolTip-based NameWeapon logic.
 local SelectedWeapon
+
+-- Trạng thái Mastery Farm. active = đang dùng vũ khí mastery ở nhịp này; ClickM1 thấy cờ này thì
+-- không equip lại vũ khí farm (nếu không hai bên sẽ giành tay nhau mỗi frame).
+local MasteryState = { enabled = false, method = "Blox Fruit", health = 40, active = false }
 
 local function NameWeapon(toolTip)
     local backpack = lp:FindFirstChildOfClass("Backpack")
@@ -690,7 +687,7 @@ local function ClickM1(mob, wide)
     -- cách mục tiêu < 70 studs (bnn line 6130-6136)
     if (hrp.Position - mobHrp.Position).Magnitude >= 70 then return end
 
-    EquipSelectedWeapon()
+    if not MasteryState.active then EquipSelectedWeapon() end
 
     local category = (SelectedWeapon and SelectedWeapon:Get()) or "Melee"
     if category == "Blox Fruit" and UseFruitM1(mob) then return end
@@ -1212,7 +1209,8 @@ end
 --   Cách bấm      : SendKeyEvent(true) → chờ thời gian giữ → SendKeyEvent(false)
 --   Sẵn sàng      : khung PlayerGui.Main.Skills[tên tool][phím] có Cooldown đủ điều kiện (xem IsSkillReady)
 -- Khác bản gốc:
---   * Thư viện UI chỉ có dropdown chọn một giá trị nên "chọn nhiều phím" làm bằng công tắc cho từng phím.
+--   * Select Skills dùng Section:CreateSkillSelector của thư viện mới (4 hàng xổ xuống, tích từng phím);
+--     thư viện chưa có hàm đó thì quay về công tắc cho từng phím.
 --   * Slider làm tròn số nguyên nên thời gian giữ tính theo bước 0.1s (giá trị 5 = 0.5s).
 --   * AutoAllSkill gốc dùng biến holdskill chưa từng được gán (file extract đã ghi chú), nên ở đây dùng
 --     thời gian giữ của đúng phím như FarmMastery.
@@ -1222,6 +1220,7 @@ end
 --   FarmMastery (Control, Buddha, Diamond, Falcon), ShootM1.
 -- =====================================================
 local UseFarmSkills = function() end -- được gán trong khối bên dưới; vòng farm gọi khi đang đánh
+local SkillApi = {}                  -- hàm chọn/bấm skill dùng chung với Mastery Farm
 
 do
     local VIM   = game:GetService("VirtualInputManager")
@@ -1273,13 +1272,17 @@ do
     -- Phím đã chọn và đang sẵn sàng của một vũ khí (duyệt theo thứ tự phím cho ổn định).
     -- Bỏ skill "Transformation" như CheckCDSkillTransformation. Khác bnn: luôn kiểm tra phím có được chọn
     -- (do thứ tự ưu tiên toán tử của Lua, bản bnn bỏ qua việc chọn khi Cooldown đầy).
-    local function FindReadyKey(tool)
+    -- Z của 4 trái này dùng để biến hình, không dùng như skill thường trong Mastery Farm (handler10)
+    local TRANSFORM_FRUITS = { ["Control-Control"] = true, ["Buddha-Buddha"] = true,
+                               ["Diamond-Diamond"] = true, ["Falcon-Falcon"] = true }
+
+    local function FindReadyKey(tool, skipTransformZ)
         local keys = SKILL_KEYS[tool.ToolTip]
         local pick = selected[tool.ToolTip]
         local frame = SkillFrameOf(tool)
         if not keys or not pick or not frame then return nil end
         for _, key in ipairs(keys) do
-            if pick[key] then
+            if pick[key] and not (skipTransformZ and key == "Z" and TRANSFORM_FRUITS[tool.Name]) then
                 local f = frame:FindFirstChild(key)
                 if f and IsSkillReady(f) then
                     local okT, title = pcall(function() return f.Title.Text end)
@@ -1366,16 +1369,172 @@ do
     -- =====================================================
     -- GIAO DIỆN
     -- =====================================================
-    local SelectSection = SkillTab:CreateSection("Select Skills")
-    for _, tip in ipairs(GROUPS) do
-        SelectSection:CreateLabel({ Name = "Select Skills " .. tip .. ":" })
-        for _, key in ipairs(SKILL_KEYS[tip]) do
-            SelectSection:CreateToggle({
-                Name     = tip .. " • " .. key,
-                Default  = true,
-                Callback = function(v) selected[tip][key] = v == true end,
-            })
+    -- ---------- Select Skills ----------
+    -- Section:CreateSkillSelector({ Name, Defaults = { BloxFruit = { X = true, ... } } }) tạo cả 4 hàng.
+    -- Ví dụ được gửi chỉ có Name và Defaults, chưa rõ cách đọc lại lựa chọn, nên ở đây thử lần lượt các cách
+    -- đọc phổ biến cộng với Callback, và hiện kết quả dò trong nhãn trạng thái để không bị hỏng ngầm.
+    local GROUP_ALIAS = { ["Blox Fruit"] = "BloxFruit" } -- Defaults của thư viện dùng tên "BloxFruit"
+    local function GroupName(tip) return GROUP_ALIAS[tip] or tip end
+    local function TipFromGroup(name)
+        for _, tip in ipairs(GROUPS) do
+            if tip == name or GroupName(tip) == name then return tip end
         end
+        return nil
+    end
+
+    -- keys có thể là { X = true, C = false } hoặc danh sách phím đang chọn { "X", "C" }
+    local function ApplyKeys(tip, keys)
+        if type(keys) ~= "table" or not selected[tip] then return false end
+        local applied = false
+        if keys[1] ~= nil then
+            for k in pairs(selected[tip]) do selected[tip][k] = false end
+            for _, k in ipairs(keys) do
+                if selected[tip][k] ~= nil then
+                    selected[tip][k] = true
+                    applied = true
+                end
+            end
+        else
+            for k, v in pairs(keys) do
+                if selected[tip][k] ~= nil then
+                    selected[tip][k] = v == true
+                    applied = true
+                end
+            end
+        end
+        return applied
+    end
+
+    local function ApplyAll(tbl)
+        local any = false
+        for group, keys in pairs(tbl) do
+            local tip = TipFromGroup(group)
+            if tip and ApplyKeys(tip, keys) then any = true end
+        end
+        return any
+    end
+
+    local selectorApi, readMode, callbackSeen = nil, nil, false
+    local SelectorStatus = nil
+
+    local function SetSelectorStatus(text)
+        pcall(function() SelectorStatus:Set("Skill selector: " .. text) end)
+    end
+
+    local READER_NAMES = { "Get()", "GetSelected()", "GetSelection()", "GetValues()",
+                           ".Selected", ".Values", ".Selection", ".Value", "Get(nhóm)" }
+    local READERS = {
+        function(api) return api:Get() end,
+        function(api) return api:GetSelected() end,
+        function(api) return api:GetSelection() end,
+        function(api) return api:GetValues() end,
+        function(api) return api.Selected end,
+        function(api) return api.Values end,
+        function(api) return api.Selection end,
+        function(api) return api.Value end,
+        function(api)
+            local combined = {}
+            for _, tip in ipairs(GROUPS) do
+                local keys = api:Get(GroupName(tip))
+                if type(keys) ~= "table" then return nil end
+                combined[GroupName(tip)] = keys
+            end
+            return combined
+        end,
+    }
+
+    local function RefreshSelection()
+        if not selectorApi then return end
+        if readMode then
+            local ok, tbl = pcall(READERS[readMode], selectorApi)
+            if ok and type(tbl) == "table" then ApplyAll(tbl) end
+            return
+        end
+        for i, reader in ipairs(READERS) do
+            local ok, tbl = pcall(reader, selectorApi)
+            if ok and type(tbl) == "table" and ApplyAll(tbl) then
+                readMode = i
+                SetSelectorStatus("đọc lựa chọn qua " .. READER_NAMES[i] .. " ✅")
+                return
+            end
+        end
+    end
+
+    -- Callback: chấp nhận bảng lựa chọn đầy đủ, hoặc (nhóm, phím, trạng thái), hoặc (nhóm, bảng phím)
+    local function OnSelectorChanged(a, b, c)
+        local applied = false
+        if type(a) == "table" then
+            applied = ApplyAll(a)
+        elseif type(a) == "string" and type(b) == "string" and type(c) == "boolean" then
+            local tip = TipFromGroup(a)
+            if tip and selected[tip][b] ~= nil then
+                selected[tip][b] = c
+                applied = true
+            end
+        elseif type(a) == "string" and type(b) == "table" then
+            local tip = TipFromGroup(a)
+            applied = tip ~= nil and ApplyKeys(tip, b)
+        end
+        if applied then
+            callbackSeen = true
+            if not readMode then SetSelectorStatus("nhận lựa chọn qua Callback ✅") end
+        end
+    end
+
+    local function BuildToggleSelectors(section)
+        for _, tip in ipairs(GROUPS) do
+            section:CreateLabel({ Name = "Select Skills " .. tip .. ":" })
+            for _, key in ipairs(SKILL_KEYS[tip]) do
+                section:CreateToggle({
+                    Name     = tip .. " • " .. key,
+                    Default  = true,
+                    Callback = function(v) selected[tip][key] = v == true end,
+                })
+            end
+        end
+    end
+
+    local SelectSection = SkillTab:CreateSection("Select Skills")
+    SelectorStatus = SelectSection:CreateLabel({ Name = "Skill selector: đang khởi tạo..." })
+
+    local built = false
+    if type(SelectSection.CreateSkillSelector) == "function" then
+        local defaults = {}
+        for _, tip in ipairs(GROUPS) do
+            defaults[GroupName(tip)] = {}
+            for _, key in ipairs(SKILL_KEYS[tip]) do defaults[GroupName(tip)][key] = true end
+        end
+        local ok, result = pcall(function()
+            return SelectSection:CreateSkillSelector({
+                Name     = "Setting Hold and Select Skill",
+                Defaults = defaults,
+                Callback = OnSelectorChanged,
+            })
+        end)
+        if ok and result then
+            selectorApi = result
+            built = true
+            SetSelectorStatus("đã tạo, đang dò cách đọc lựa chọn...")
+        end
+    end
+
+    if not built then
+        SetSelectorStatus("thư viện chưa có CreateSkillSelector (hoặc tạo lỗi), dùng công tắc từng phím")
+        BuildToggleSelectors(SelectSection)
+    else
+        task.spawn(function()
+            local tries = 0
+            while not Window.Destroyed do
+                task.wait(0.5)
+                RefreshSelection()
+                if not readMode and not callbackSeen then
+                    tries += 1
+                    if tries == 6 then
+                        SetSelectorStatus("⚠️ chưa đọc được lựa chọn, đang dùng mặc định chọn hết")
+                    end
+                end
+            end
+        end)
     end
 
     local HoldSection = SkillTab:CreateSection("Hold Skills")
@@ -1420,6 +1579,142 @@ do
         Default  = false,
         Callback = function(enabled) farmSkills = enabled == true end,
     })
+
+    SkillApi.FindReadyKey = FindReadyKey
+    SkillApi.PressAsync   = PressSkillAsync
+    SkillApi.IsReady      = IsSkillReady
+end
+
+-- =====================================================
+-- MASTERY FARM — logic port từ Mastery_Farm_extract.lua (FarmMastery, sharedState19, handler10)
+-- và bản đọc được trong bnn (line 7258-7330).
+--   1. Đặt getgenv().AimPos = HumanoidRootPart.CFrame của mob (điểm ngắm).
+--   2. Máu mob / MaxHealth > Health% → đánh bằng vũ khí farm (ClickM1) cho tới khi máu xuống ngưỡng.
+--   3. Máu <= Health% → lấy vũ khí theo Select Method (Blox Fruit | Gun), equip, rồi:
+--        trái biến hình (Control, Buddha, Diamond, Falcon) chưa biến hình thì bấm Z trước;
+--        chọn phím skill đã chọn và đang sẵn sàng (bỏ Z của 4 trái trên), bấm theo thời gian giữ.
+-- File extract ghi rõ: FarmMastery chỉ có định nghĩa, chỗ gọi nó trong file gốc đã mất. Nên ở đây nó được
+-- gọi mỗi nhịp trong vòng đánh của Farm Level và Farm Bones, và khi nó nhận việc thì vòng đó bỏ qua ClickM1.
+-- Khác bản gốc:
+--   * Không có skill nào sẵn sàng thì vẫn đánh (fruit M1 hoặc AttackFunction) để mob không đứng yên,
+--     bản gốc lúc đó không làm gì.
+--   * Gun: không có ShootM1 (không port), nên chỉ dùng skill của súng.
+--   * Bỏ nhánh Settings["Auto Farm Mastery 600 Sword In Inventory"] (file extract ghi là mã chết).
+--   * getgenv().AimPos vẫn được gán nhưng script này chưa có hook ngắm đọc nó.
+-- =====================================================
+local MasteryStep = function() return false end -- được gán bên dưới; vòng farm gọi mỗi nhịp
+
+do
+    local VIM = game:GetService("VirtualInputManager")
+
+    -- sharedState7: các trái phải biến hình (phím Z) trước khi dùng skill khác
+    local TRANSFORM_FRUITS = { "Control-Control", "Buddha-Buddha", "Diamond-Diamond", "Falcon-Falcon" }
+
+    -- Đã biến hình chưa (điều kiện ghi trong FarmMastery)
+    local function TransformActive(tool)
+        local char = lp.Character
+        if not char then return false end
+        local name = tool.Name
+
+        if name == "Control-Control" then
+            -- cần có Globe và đang đứng trong bán kính CurveSize0 / 1.75
+            local origin = workspace:FindFirstChild("_WorldOrigin")
+            local globe  = origin and origin:FindFirstChild("Globe")
+            if not globe then return false end
+            local ok, inside = pcall(function()
+                return lp:DistanceFromCharacter(globe.Position) <= globe.AB.CurveSize0 / 1.75
+            end)
+            return ok and inside == true
+        elseif name == "Buddha-Buddha" then
+            local hrp = char:FindFirstChild("HumanoidRootPart")
+            return hrp ~= nil and hrp:FindFirstChild("Buddha") ~= nil
+        elseif name == "Diamond-Diamond" then
+            return char:FindFirstChild("DiamondBody") ~= nil
+        elseif name == "Falcon-Falcon" then
+            return char:FindFirstChild("FalconWings") ~= nil
+        end
+        return true -- trái khác không cần biến hình
+    end
+
+    -- sharedState19: bấm Z nếu skill Z đang sẵn sàng (nhấn rồi thả ngay)
+    local function ActivateTransform(tool)
+        local main   = lp.PlayerGui:FindFirstChild("Main")
+        local skills = main and main:FindFirstChild("Skills")
+        local frame  = skills and skills:FindFirstChild(tool.Name)
+        local z      = frame and frame:FindFirstChild("Z")
+        if z and SkillApi.IsReady(z) then
+            pcall(function()
+                VIM:SendKeyEvent(true,  Enum.KeyCode.Z, false, game)
+                VIM:SendKeyEvent(false, Enum.KeyCode.Z, false, game)
+            end)
+        end
+    end
+
+    -- FarmMastery(mob). Trả về true nếu đã dùng vũ khí mastery ở nhịp này (vòng farm bỏ qua ClickM1).
+    local function Step(mob)
+        if not MasteryState.enabled then
+            MasteryState.active = false
+            return false
+        end
+
+        local char   = lp.Character
+        local hum    = char and char:FindFirstChildOfClass("Humanoid")
+        local mobHum = mob and mob:FindFirstChildOfClass("Humanoid")
+        local mobHrp = mob and mob:FindFirstChild("HumanoidRootPart")
+        if not hum or hum.Health <= 0 or not mobHum or not mobHrp then
+            MasteryState.active = false
+            return false
+        end
+
+        getgenv().AimPos = mobHrp.CFrame
+
+        -- Máu mob còn cao hơn ngưỡng: đánh bằng vũ khí farm cho tới khi xuống ngưỡng
+        if mobHum.MaxHealth > 0 and mobHum.Health / mobHum.MaxHealth > MasteryState.health / 100 then
+            MasteryState.active = false
+            return false
+        end
+
+        local method = MasteryState.method
+        local tool   = NameWeapon(method)
+        if not tool then -- không có vũ khí mastery trong túi: đánh bình thường
+            MasteryState.active = false
+            return false
+        end
+
+        MasteryState.active = true
+
+        if tool.Parent ~= char and not hum.Sit then
+            pcall(function() hum:EquipTool(tool) end)
+        end
+        if tool.Parent ~= char then return true end -- chưa cầm kịp, chờ nhịp sau
+
+        -- Trái biến hình mà chưa biến hình thì bấm Z trước
+        if method == "Blox Fruit" and table.find(TRANSFORM_FRUITS, tool.Name) and not TransformActive(tool) then
+            ActivateTransform(tool)
+            return true
+        end
+
+        local key = SkillApi.FindReadyKey(tool, true)
+        if key then
+            SkillApi.PressAsync(key, tool.ToolTip)
+            return true
+        end
+
+        -- Không có skill sẵn sàng (khác bản gốc): vẫn đánh để mob không đứng yên, không đổi vũ khí
+        if not (method == "Blox Fruit" and UseFruitM1(mob)) then
+            AttackFunction(30)
+        end
+        return true
+    end
+
+    MasteryStep = function(mob)
+        local ok, handled = pcall(Step, mob)
+        if not ok then
+            MasteryState.active = false
+            return false
+        end
+        return handled == true
+    end
 end
 
 local farmMode = nil
@@ -2107,6 +2402,7 @@ end
 
 local function stopFarm()
     farmRunning = false
+    MasteryState.active = false
     getgenv().noclip = false
     CancelFlight() -- bnn TweenManager.CancelCurrent: dừng bay, trả CanCollide, xoá FloatForce
     if activeTween then
@@ -2370,8 +2666,11 @@ local function farmLevelLoop()
                 end
                 SizePart(mob)
                 pcall(BringMob, mob)
-                ClickM1(mob)
-                pcall(UseFarmSkills)
+                -- Mastery Farm: máu mob <= ngưỡng thì dùng vũ khí mastery thay cho vũ khí farm
+                if not MasteryStep(mob) then
+                    ClickM1(mob)
+                    pcall(UseFarmSkills)
+                end
                 BnnToTarget(mobHrp.CFrame * CFrame.new(0, hover.y, 0))
 
             until not farmRunning
@@ -2609,9 +2908,12 @@ local function farmBonesLoop()
                 -- Bọc pcall để lỗi ở đây không làm mất lượt đánh.
                 pcall(BringMob, mob)
 
-                -- ClickM1: attack mob (bnn line 7724)
-                ClickM1(mob)
-                pcall(UseFarmSkills)
+                -- Mastery Farm: máu mob <= ngưỡng thì dùng vũ khí mastery thay cho vũ khí farm
+                if not MasteryStep(mob) then
+                    -- ClickM1: attack mob (bnn line 7724)
+                    ClickM1(mob)
+                    pcall(UseFarmSkills)
+                end
 
                 -- toTarget lên đầu mob (bnn line 7729-7733)
                 BnnToTarget(mobHrp.CFrame * CFrame.new(0, 20, 0))
@@ -2743,6 +3045,60 @@ end)
 
 
 
+
+-- =====================================================
+-- MASTERY FARM (tab Farming) — giao diện theo Mastery_Farm_extract.lua:
+--   Select Method Farm Mastery (Blox Fruit | Gun), Health % (0-100, mặc định 40), Farm Mastery
+-- Farm Mastery không phải chế độ farm riêng: nó chạy bên trong Farm Level / Farm Bones,
+-- nên cần bật Start Farm. Chưa lưu cài đặt vào file.
+-- =====================================================
+local MasterySection = FarmingTab:CreateSection("Mastery Farm")
+
+MasterySection:CreateSelectionBox({
+    Name        = "Select Method Farm Mastery",
+    Options     = { "Blox Fruit", "Gun" },
+    Default     = "Blox Fruit",
+    Placeholder = "Chọn vũ khí mastery",
+    Height      = 90,
+    Callback    = function(option)
+        if option then MasteryState.method = option end
+    end,
+})
+
+MasterySection:CreateLabel({ Name = "Gun: chỉ dùng skill, chưa có bắn M1 (ShootM1)" })
+
+MasterySection:CreateSlider({
+    Name     = "Health %",
+    Min      = 0,
+    Max      = 100,
+    Default  = 40,
+    Callback = function(v) MasteryState.health = v end,
+})
+
+MasterySection:CreateToggle({
+    Name     = "Farm Mastery",
+    Default  = false,
+    Callback = function(enabled)
+        MasteryState.enabled = enabled == true
+        if not MasteryState.enabled then
+            MasteryState.active = false
+            return
+        end
+        if not NameWeapon(MasteryState.method) then
+            Window:Notify({
+                Title   = "PhongdzHub",
+                Content = "Không thấy vũ khí " .. MasteryState.method .. " trong túi, sẽ đánh bình thường.",
+                Duration = 4,
+            })
+        elseif not farmRunning then
+            Window:Notify({
+                Title   = "PhongdzHub",
+                Content = "Farm Mastery chạy trong Farm Level / Farm Bones, hãy bật Start Farm.",
+                Duration = 4,
+            })
+        end
+    end,
+})
 
 -- STARTUP
 task.delay(0.8, function()
