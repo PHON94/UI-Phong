@@ -11,13 +11,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-    OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {1, 1, 1, 1, 1, 1},
-    TabBatchDelay       = 10,
-    TabRevealStagger    = 10,
 })
 
 -- SERVICES
@@ -4414,14 +4407,33 @@ do
     local STAT_OPTIONS = { "Melee", "Defense", "Sword", "Gun", "Demon Fruit" }
     local selectedStats, autoStats, statsRunning = {}, false, false
 
-    PlayerSection:CreateMultiSelectionBox({
-        Name     = "Select Stats",
-        Options  = STAT_OPTIONS,
-        Height   = 140,
-        Callback = function(list)
-            selectedStats = list
-        end,
-    })
+    -- Thư viện bản đang chạy có thể chưa có CreateMultiSelectionBox (bản 1.19 mới có) → rơi về 5 công tắc
+    if type(PlayerSection.CreateMultiSelectionBox) == "function" then
+        PlayerSection:CreateMultiSelectionBox({
+            Name     = "Select Stats",
+            Options  = STAT_OPTIONS,
+            Height   = 140,
+            Callback = function(list)
+                selectedStats = list
+            end,
+        })
+    else
+        local picked = {}
+        for _, stat in ipairs(STAT_OPTIONS) do
+            PlayerSection:CreateToggle({
+                Name     = "Stat: " .. stat,
+                Default  = false,
+                Callback = function(enabled)
+                    picked[stat] = enabled == true or nil
+                    local list = {}
+                    for _, name in ipairs(STAT_OPTIONS) do
+                        if picked[name] then table.insert(list, name) end
+                    end
+                    selectedStats = list
+                end,
+            })
+        end
+    end
 
     PlayerSection:CreateToggle({
         Name     = "Auto Stats",
