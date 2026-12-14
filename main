@@ -11,13 +11,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-    OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {1, 1, 1, 1, 1},
-    TabBatchDelay       = 10,
-    TabRevealStagger    = 10,
 })
 
 -- SERVICES
@@ -3817,7 +3810,14 @@ do
         local made = false
         if type(section.CreateActionButton) == "function" then
             made = pcall(function()
-                section:CreateActionButton({ Name = name, Callback = run })
+                section:CreateActionButton({
+                    Name         = name,
+                    Callback     = run,
+                    Height       = 36, -- nhỏ nhất thư viện cho phép
+                    ButtonWidth  = 88,
+                    ButtonHeight = 26,
+                    TextSize     = 11,
+                })
             end)
         end
         if not made then
