@@ -11,13 +11,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-    OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {1, 1, 1, 1, 1, 1},
-    TabBatchDelay       = 10,
-    TabRevealStagger    = 10,
 })
 
 -- SERVICES
@@ -3563,7 +3556,7 @@ do
         local hrp = GetHrp()
         if not hrp then return nil end
         local best, bestDist = nil, math.huge
-        for _, folder in ipairs({ Workspace:FindFirstChild("NPCs"), ReplicatedStorage:FindFirstChild("NPCs") }) do
+        for _, folder in pairs({ Workspace:FindFirstChild("NPCs"), ReplicatedStorage:FindFirstChild("NPCs") }) do
             if folder then
                 for _, npc in ipairs(folder:GetChildren()) do
                     if npc.Name == name and npc:GetAttribute("NPCLoaded") and npc:GetAttribute("NPCReady") then
@@ -4028,7 +4021,7 @@ do
         local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
         if not hrp then return nil end
         local best, bestDist = nil, math.huge
-        for _, folder in ipairs({ workspace:FindFirstChild("NPCs"), ReplicatedStorage:FindFirstChild("NPCs") }) do
+        for _, folder in pairs({ workspace:FindFirstChild("NPCs"), ReplicatedStorage:FindFirstChild("NPCs") }) do
             if folder then
                 for _, npc in ipairs(folder:GetChildren()) do
                     local nHrp = npc:FindFirstChild("HumanoidRootPart")
@@ -4492,7 +4485,7 @@ do
     local function LoadedNpc(name)
         local hrp = GetHrp()
         local best, bestDist = nil, math.huge
-        for _, folder in ipairs({ Workspace:FindFirstChild("NPCs"), ReplicatedStorage:FindFirstChild("NPCs") }) do
+        for _, folder in pairs({ Workspace:FindFirstChild("NPCs"), ReplicatedStorage:FindFirstChild("NPCs") }) do
             if folder then
                 for _, npc in ipairs(folder:GetChildren()) do
                     local nHrp = npc:FindFirstChild("HumanoidRootPart")
@@ -4506,9 +4499,10 @@ do
         return best
     end
 
+    -- Bọc pcall: lỗi khi quét NPC không được làm mất cả phần Teleport phía sau
     local npcNames, npcSeen = {}, {}
-    for _, folder in ipairs({ Workspace:FindFirstChild("NPCs"), ReplicatedStorage:FindFirstChild("NPCs") }) do
-        if folder then
+    local okScan, errScan = pcall(function()
+        for _, folder in pairs({ Workspace:FindFirstChild("NPCs"), ReplicatedStorage:FindFirstChild("NPCs") }) do
             for _, npc in ipairs(folder:GetChildren()) do
                 if not npcSeen[npc.Name] and not string.find(npc.Name, "Boat") and not string.find(npc.Name, "Set Home") then
                     npcSeen[npc.Name] = true
@@ -4516,7 +4510,8 @@ do
                 end
             end
         end
-    end
+    end)
+    if not okScan then warn("[Local Player] quét NPC lỗi: " .. tostring(errScan)) end
     table.sort(npcNames)
 
     -- Danh sách đảo theo sea; dòng nào đọc từ _WorldOrigin.Locations thì tính lúc chạy
