@@ -11,13 +11,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-    OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {1, 1, 1, 1, 1},
-    TabBatchDelay       = 10,
-    TabRevealStagger    = 10,
 })
 
 -- SERVICES
@@ -3363,7 +3356,7 @@ do
             if not r then break end
             SizePart(mob)
             local fruit = SelectedWeapon and SelectedWeapon:Get() == "Blox Fruit"
-            ToTarget(r.CFrame * CFrame.new(fruit and -7 or 7, 20, 0))
+            BnnToTarget(r.CFrame * CFrame.new(fruit and -7 or 7, 20, 0))
             ClickM1(mob)
         until not V4.trial or not Alive(mob) or not stillValid()
     end
@@ -3401,9 +3394,9 @@ do
         local r = beast:FindFirstChild("HumanoidRootPart")
         if not r then return end
         if (Vector3.new(0, r.Position.Y, 0) - Vector3.new(0, -60, 0)).Magnitude <= 175 then
-            ToTarget(r.CFrame * CFrame.new(0, 200, 50))
+            BnnToTarget(r.CFrame * CFrame.new(0, 200, 50))
         else
-            ToTarget(CFrame.new(r.Position.X, 140, r.Position.Z))
+            BnnToTarget(CFrame.new(r.Position.X, 140, r.Position.Z))
         end
     end
 
@@ -3429,7 +3422,7 @@ do
                         and map.SkyTrial:FindFirstChild("Model")
                         and map.SkyTrial.Model:FindFirstChild("FinishPart")
                     if finish then
-                        ToTarget(finish.CFrame)
+                        BnnToTarget(finish.CFrame)
                         task.wait(3)
                     end
                 end
@@ -3456,14 +3449,14 @@ do
                 task.wait()
                 if InTrial("Trial of Speed") then
                     local start = Workspace:FindFirstChild("StartPoint")
-                    if start then ToTarget(start.CFrame * CFrame.new(0, 2, 0)) end
+                    if start then BnnToTarget(start.CFrame * CFrame.new(0, 2, 0)) end
                 end
             until not V4.trial or not RaidTimerVisible() or not InTrial("Trial of Speed")
 
         elseif race == "Cyborg" then
             repeat
                 task.wait()
-                ToTarget(TRIAL_DOOR_CF)
+                BnnToTarget(TRIAL_DOOR_CF)
             until not V4.trial or not RaidTimerVisible()
 
         else
@@ -3500,15 +3493,154 @@ do
         return count >= 2
     end
 
+    -- ---------- Đi tới Temple of Time ----------
+    -- Port từ vxeze.lua (7160-7258, TeleportTempleOfTime) — khớp với PullLeverV4 của banana (16517-16533).
+    -- Không bay thẳng tới Temple (nằm ở y=14896, rất xa). Cách vào đúng:
+    --   RaceV4Progress "Check": 1 → "Begin"; 0/nil → chưa mở; còn lại → đi tới NPC "Mysterious Force",
+    --   kéo model Temple từ ReplicatedStorage.MapStash vào workspace.Map (BorrowTempleOfTime),
+    --   rồi CommF_:InvokeServer("RaceV4Progress", "Teleport").
+    -- Temple chỉ có ở Sea 3. Hub chưa có hàm đổi Sea nên chỉ báo, không tự sang Sea 3.
+    local SEA3_IDS = { 7449423635, 100117331123089 }
+    local TEMPLE_POS    = Vector3.new(28282.5703125, 14896.8505859375, 105.1042709350586) -- đồng hồ Temple (banana)
+    local TEMPLE_CENTER = Vector3.new(28609.39, 14896.53, 106.42)                         -- tâm Temple (vxeze)
+    local notSea3Warned, lockedWarned = false, false
+    local templeProgress = { value = nil, checked = 0 }
+    local NPCManagerV4 = nil
+    pcall(function() NPCManagerV4 = require(ReplicatedStorage.NPCManager) end)
+
+    local function InSea3()
+        return table.find(SEA3_IDS, game.PlaceId) ~= nil
+    end
+
+    local function InTempleArea()
+        return InSea3() and DistTo(TEMPLE_CENTER) <= 3000
+    end
+
+    -- BorrowTempleOfTime (banana 5117 / vxeze 7160)
+    local function BorrowTemple()
+        local stash  = ReplicatedStorage:FindFirstChild("MapStash")
+        local temple = stash and stash:FindFirstChild("Temple of Time")
+        local map    = Workspace:FindFirstChild("Map")
+        if not temple or not map then return end
+        temple:SetAttribute("ClientBorrowed", true)
+        temple.Parent = map
+        task.spawn(function()
+            local deadline = tick() + 30
+            repeat
+                task.wait(0.25)
+            until temple.Parent ~= map or DistTo(TEMPLE_POS) < 1000 or tick() > deadline
+            temple:SetAttribute("ClientBorrowed", nil)
+            if DistTo(TEMPLE_POS) >= 1000 and temple.Parent == map then
+                temple.Parent = stash
+            end
+        end)
+    end
+
+    -- GetTempleProgress (vxeze 7202): cache 5s
+    local function GetTempleProgress()
+        if tick() - templeProgress.checked > 5 then
+            templeProgress.checked = tick()
+            local ok, v = pcall(function() return CommF:InvokeServer("RaceV4Progress", "Check") end)
+            templeProgress.value = ok and v or nil
+            if templeProgress.value == 0 then
+                local ok2, open = pcall(function() return CommF:InvokeServer("CheckTempleDoor") end)
+                if ok2 and open then templeProgress.value = 2 end
+            end
+        end
+        return templeProgress.value
+    end
+
+    -- DetectNpc: NPC đã load gần nhất, không có thì hỏi NPCManager
+    local function FindNpc(name)
+        local hrp = GetHrp()
+        if not hrp then return nil end
+        local best, bestDist = nil, math.huge
+        for _, folder in ipairs({ Workspace:FindFirstChild("NPCs"), ReplicatedStorage:FindFirstChild("NPCs") }) do
+            if folder then
+                for _, npc in ipairs(folder:GetChildren()) do
+                    if npc.Name == name and npc:GetAttribute("NPCLoaded") and npc:GetAttribute("NPCReady") then
+                        local d = (hrp.Position - npc:GetPivot().Position).Magnitude
+                        if d < bestDist then best, bestDist = npc, d end
+                    end
+                end
+            end
+        end
+        if best then return best end
+        if NPCManagerV4 then
+            local ok, inst = pcall(function()
+                return NPCManagerV4.getNPCsByName(name)[1]._modelState._instance
+            end)
+            if ok then return inst end
+        end
+        return nil
+    end
+
+    -- TeleportTempleOfTime (vxeze 7218), một bước
+    local function GoToTemple()
+        if not InSea3() then
+            if not notSea3Warned then
+                notSea3Warned = true
+                Window:Notify({
+                    Title = "PhongdzHub",
+                    Content = "Temple of Time chỉ có ở Sea 3. Hãy sang Sea 3 rồi bật lại Auto Trial.",
+                    Duration = 5,
+                })
+            end
+            SetStatus("Trial: ⚠️ Không ở Sea 3")
+            return
+        end
+
+        -- Đã ở vùng Temple: không tự bay tới đồng hồ (đó là chức năng riêng), chỉ chờ Temple load xong
+        if InTempleArea() then
+            SetStatus("Trial: ⏳ Đã ở vùng Temple, chờ Temple load")
+            return
+        end
+
+        local progress = GetTempleProgress()
+        if progress == 1 then
+            templeProgress.checked = 0
+            SetStatus("Trial: 🔓 RaceV4Progress Begin")
+            pcall(function() CommF:InvokeServer("RaceV4Progress", "Begin") end)
+            return
+        end
+        if not progress or progress == 0 then
+            if not lockedWarned then
+                lockedWarned = true
+                Window:Notify({
+                    Title = "PhongdzHub",
+                    Content = "Temple of Time chưa mở (RaceV4Progress = " .. tostring(progress) .. ").",
+                    Duration = 5,
+                })
+            end
+            SetStatus("Trial: 🔒 Temple chưa mở")
+            return
+        end
+
+        local npc = FindNpc("Mysterious Force")
+        if not npc then
+            SetStatus("Trial: 🔎 Đang tìm NPC Mysterious Force")
+            return
+        end
+        if lp:DistanceFromCharacter(npc:GetPivot().Position) > 10 then
+            SetStatus("Trial: 🧭 Đi tới Mysterious Force")
+            BnnToTarget(npc:GetPivot() * CFrame.new(0, 0, 4))
+            return
+        end
+        SetStatus("Trial: 🌀 RaceV4Progress Teleport")
+        BorrowTemple()
+        pcall(function() CommF:InvokeServer("RaceV4Progress", "Teleport") end)
+        task.wait(1)
+    end
+
     -- AutoTrialV4 (17012-17197), một bước
     local function TrialStep()
         if IsDead() then return end
         local temple = GetTemple()
 
-        -- Chưa có Temple và không ở gần trial nào: bay tới cửa Temple of Time
-        if not temple and not VerifyNearbyTrial() then
-            SetStatus("Trial: 🧭 Đi tới Temple of Time")
-            ToTarget(TRIAL_DOOR_CF)
+        -- Cổng vào của vxeze (26788): chưa ở vùng Temple và không ở gần trial nào thì đi vào Temple.
+        -- Dùng vị trí thay vì "Temple có trong map hay không" như banana, để không bay tới cửa từ đảo khác.
+        if not InTempleArea() and not VerifyNearbyTrial() then
+            GoToTemple()
             return
         end
 
@@ -3537,7 +3669,7 @@ do
                 if not ok or not door then return end
                 SetStatus("Trial: 🚪 Chờ ở cửa " .. tostring(race))
                 if lp:DistanceFromCharacter(door.Position) > 8 then
-                    ToTarget(door.CFrame)
+                    BnnToTarget(door.CFrame)
                 end
                 if V4.doorV3 and PlayersNearDoor(temple) then
                     PressKey(Enum.KeyCode.T)
@@ -3563,9 +3695,11 @@ do
             if V4.trial then
                 verifiedTrial = false
                 unsupportedWarned = false
+                notSea3Warned = false
+                lockedWarned = false
                 SetStatus("Trial: 🟢 ON")
             else
-                pcall(function() if activeTween then activeTween:Cancel() end end)
+                pcall(CancelFlight)
                 SetStatus("Trial: ⚫ OFF")
             end
         end,
@@ -3933,7 +4067,7 @@ do
             Callback = function(enabled)
                 fightingOn[title] = enabled == true
                 if not fightingOn[title] then
-                    pcall(function() if activeTween then activeTween:Cancel() end end)
+                    pcall(CancelFlight)
                     return
                 end
                 if fightingRunning[title] then return end
@@ -3954,7 +4088,7 @@ do
                                     end
                                 end
                             end
-                            ToTarget(nHrp.CFrame * CFrame.new(0, 4, 4))
+                            BnnToTarget(nHrp.CFrame * CFrame.new(0, 4, 4))
                         end)
                     end
                     fightingRunning[title] = nil
