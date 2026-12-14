@@ -15,8 +15,8 @@ local Window = Library:CreateWindow({
 
     -- Tab loading
     TabStaggeredLoading = true,
-    TabBatchSizes       = {1, 1, 1, 1},
-    TabBatchDelay       = 8,
+    TabBatchSizes       = {1, 1, 1, 1, 1},
+    TabBatchDelay       = 10,
     TabRevealStagger    = 10,
 })
 
