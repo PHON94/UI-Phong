@@ -11,13 +11,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-    OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {1, 1, 1, 1, 1},
-    TabBatchDelay       = 10,
-    TabRevealStagger    = 10,
 })
 
 -- SERVICES
@@ -31,6 +24,7 @@ local CommF = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("CommF_")
 
 -- TABS: Bones tab removed
 -- Thứ tự tab trên thanh bên (trên xuống dưới) = thứ tự tạo
+local ShopTab        = Window:CreateTab("Shop")
 local StatusTab      = Window:CreateTab("Status")
 local SettingFarmTab = Window:CreateTab("Setting Farm")
 local SkillTab       = Window:CreateTab("Hold and Select Skill")
@@ -3782,6 +3776,185 @@ do
             end)
         end
     end)
+end
+
+-- =====================================================
+-- TAB: SHOP — port từ Banana Cat (DevxBananaCat 2140-2540)
+--   Misc Shop       Redeem Code, Teleport 3 Sea, Buy Dual Flintlock, Reroll Race, Reset Stats,
+--                   Buy Race Cyborg, Buy Race Ghoul
+--   Fighting Shop   11 công tắc: tự bay tới NPC dạy võ, tới gần < 8 studs thì mua
+--   Abilities Shop  Skyjump, Buso Haki, Observation Haki, Soru
+-- Nút bấm dùng CreateActionButton của thư viện UI (không có thì rơi về CreateButton).
+-- Khác bản gốc:
+--   * getgenv().BackupTween → ToTarget của hub.
+--   * Vòng mua chạy mỗi 0.1s và chỉ gửi lệnh mua cách nhau 0.5s (gốc gửi mỗi frame).
+--   * Mỗi công tắc chỉ có một vòng chạy; không sinh thêm vòng khi bật tắt nhanh.
+--   * Bỏ phần dựng bảng trái ác quỷ/nguyên liệu (tablefruitausea3, NameMaterials) vì Shop không dùng.
+--   * Mỗi lệnh gọi remote bọc pcall, báo lỗi bằng Notify.
+-- =====================================================
+do
+    local ShopRemotes = ReplicatedStorage:WaitForChild("Remotes")
+
+    local function ShopNotify(text)
+        pcall(function()
+            Window:Notify({ Title = "PhongdzHub", Content = text, Duration = 3 })
+        end)
+    end
+
+    -- Nút bấm: ưu tiên CreateActionButton, không có thì CreateButton
+    local function AddButton(section, name, callback)
+        local function run()
+            local ok, err = pcall(callback)
+            if not ok then ShopNotify(name .. ": lỗi " .. tostring(err)) end
+        end
+        local made = false
+        if type(section.CreateActionButton) == "function" then
+            made = pcall(function()
+                section:CreateActionButton({ Name = name, Callback = run })
+            end)
+        end
+        if not made then
+            section:CreateButton({ Name = name, Callback = run })
+        end
+    end
+
+    local function InvokeComm(...)
+        return CommF:InvokeServer(...)
+    end
+
+    -- ---------- Misc Shop ----------
+    local REDEEM_CODES = {
+        "EASTEREXP", "BANEXPLOIT", "NOMOREHACKS", "WildDares", "BossBuild", "GetPranked",
+        "EARN_FRUITS", "Sub2UncleKizaru", "FIGHT4FRUIT", "kittgaming", "TRIPLEABUSE",
+        "Sub2CaptainMaui", "Sub2Fer999", "Enyu_is_Pro", "Magicbus", "JCWK", "Starcodeheo",
+        "Bluxxy", "SUB2GAMERROBOT_EXP1", "Sub2NoobMaster123", "Sub2Daigrock", "Axiore",
+        "TantaiGaming", "StrawHatMaine", "Sub2OfficialNoobie", "TheGreatAce", "SEATROLLIN",
+        "24NOADMIN", "ADMIN_TROLL", "NEWTROLL", "SECRET_ADMIN", "staffbattle", "NOEXPLOIT",
+        "NOOB2ADMIN", "CODESLIDE", "fruitconcepts",
+    }
+
+    local MiscSection = ShopTab:CreateSection("Misc Shop")
+
+    AddButton(MiscSection, "Redeem Code", function()
+        local redeem = ShopRemotes:WaitForChild("Redeem", 5)
+        if not redeem then ShopNotify("Không thấy remote Redeem.") return end
+        task.spawn(function()
+            for _, code in ipairs(REDEEM_CODES) do
+                pcall(function() redeem:InvokeServer(code) end)
+            end
+            ShopNotify("Đã thử " .. #REDEEM_CODES .. " code.")
+        end)
+    end)
+
+    AddButton(MiscSection, "Teleport Old World", function() InvokeComm("TravelMain") end)
+    AddButton(MiscSection, "Teleport New World", function() InvokeComm("TravelDressrosa") end)
+    AddButton(MiscSection, "Teleport Thid Sea", function() InvokeComm("TravelZou") end)
+    AddButton(MiscSection, "Buy Dual Flintlock", function() InvokeComm("BuyItem", "Dual Flintlock") end)
+    AddButton(MiscSection, "Reroll Race", function() InvokeComm("BlackbeardReward", "Reroll", "2") end)
+    AddButton(MiscSection, "Reset Stats", function()
+        InvokeComm("BlackbeardReward", "Refund", "1")
+        InvokeComm("BlackbeardReward", "Refund", "2")
+    end)
+    AddButton(MiscSection, "Buy Race Cyborg", function() InvokeComm("CyborgTrainer", "Buy") end)
+    AddButton(MiscSection, "Buy Race Ghoul", function()
+        InvokeComm("Ectoplasm", "BuyCheck", 4)
+        InvokeComm("Ectoplasm", "Change", 4)
+    end)
+
+    -- ---------- Fighting Shop ----------
+    local FightingSection = ShopTab:CreateSection("Fighting Shop")
+    local NPCManager = nil
+    pcall(function() NPCManager = require(ReplicatedStorage.NPCManager) end)
+
+    -- DetectNpc (gốc 2262): NPC gần nhất đã load trong workspace.NPCs / ReplicatedStorage.NPCs,
+    -- không có thì lấy qua NPCManager
+    local function DetectNpc(name)
+        local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+        if not hrp then return nil end
+        local best, bestDist = nil, math.huge
+        for _, folder in ipairs({ workspace:FindFirstChild("NPCs"), ReplicatedStorage:FindFirstChild("NPCs") }) do
+            if folder then
+                for _, npc in ipairs(folder:GetChildren()) do
+                    local nHrp = npc:FindFirstChild("HumanoidRootPart")
+                    if nHrp and npc.Name == name and npc:GetAttribute("NPCLoaded") and npc:GetAttribute("NPCReady") then
+                        local d = (hrp.Position - nHrp.Position).Magnitude
+                        if d < bestDist then best, bestDist = npc, d end
+                    end
+                end
+            end
+        end
+        if best then return best end
+        if NPCManager then
+            local ok, inst = pcall(function()
+                return NPCManager.getNPCsByName(name)[1]._modelState._instance
+            end)
+            if ok then return inst end
+        end
+        return nil
+    end
+
+    local FIGHTING = {
+        { "Black Leg",        "Dark Step Teacher",     { { "BuyBlackLeg" } } },
+        { "Fishman Karate",   "Water Kung-fu Teacher", { { "BuyFishmanKarate" } } },
+        { "Electro",          "Mad Scientist",         { { "BuyElectro" } } },
+        { "Dragon Breath",    "Sabi",                  { { "BlackbeardReward", "DragonClaw", "1" },
+                                                         { "BlackbeardReward", "DragonClaw", "2" } } },
+        { "SuperHuman",       "Martial Arts Master",   { { "BuySuperhuman" } } },
+        { "Death Step",       "Phoeyu, the Reformed",  { { "BuyDeathStep" } } },
+        { "Sharkman Karate",  "Sharkman Teacher",      { { "BuySharkmanKarate" } } },
+        { "Electric Claw",    "Previous Hero",         { { "BuyElectricClaw" } } },
+        { "Dragon Talon",     "Uzoth",                 { { "BuyDragonTalon" } } },
+        { "God Human",        "Ancient Monk",          { { "BuyGodhuman" } } },
+        { "Sanguine Art",     "Shafi",                 { { "BuySanguineArt" } } },
+    }
+
+    local fightingOn      = {}
+    local fightingRunning = {}
+
+    for _, entry in ipairs(FIGHTING) do
+        local title, npcName, calls = entry[1], entry[2], entry[3]
+        FightingSection:CreateToggle({
+            Name     = title,
+            Default  = false,
+            Callback = function(enabled)
+                fightingOn[title] = enabled == true
+                if not fightingOn[title] then
+                    pcall(function() if activeTween then activeTween:Cancel() end end)
+                    return
+                end
+                if fightingRunning[title] then return end
+                fightingRunning[title] = true
+                task.spawn(function()
+                    local lastBuy = 0
+                    while fightingOn[title] and not Window.Destroyed do
+                        task.wait(0.1)
+                        pcall(function()
+                            local npc = DetectNpc(npcName)
+                            local nHrp = npc and npc:FindFirstChild("HumanoidRootPart")
+                            if not nHrp then return end
+                            if lp:DistanceFromCharacter(nHrp.Position) < 8 then
+                                if tick() - lastBuy >= 0.5 then
+                                    lastBuy = tick()
+                                    for _, args in ipairs(calls) do
+                                        InvokeComm(unpack(args))
+                                    end
+                                end
+                            end
+                            ToTarget(nHrp.CFrame * CFrame.new(0, 4, 4))
+                        end)
+                    end
+                    fightingRunning[title] = nil
+                end)
+            end,
+        })
+    end
+
+    -- ---------- Abilities Shop ----------
+    local AbilitiesSection = ShopTab:CreateSection("Abilities Shop")
+    AddButton(AbilitiesSection, "Skyjump [ $10,000 Beli ]",           function() InvokeComm("BuyHaki", "Geppo") end)
+    AddButton(AbilitiesSection, "Buso Haki [ $25,000 Beli ]",         function() InvokeComm("BuyHaki", "Buso") end)
+    AddButton(AbilitiesSection, "Observation haki [ $750,000 Beli ]", function() InvokeComm("KenTalk", "Buy") end)
+    AddButton(AbilitiesSection, "Soru [ $100,000 Beli ]",             function() InvokeComm("BuyHaki", "Soru") end)
 end
 
 -- STARTUP
