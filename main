@@ -11,13 +11,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-    OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {1, 1, 1, 1, 1},
-    TabBatchDelay       = 10,
-    TabRevealStagger    = 10,
 })
 
 -- SERVICES
@@ -33,6 +26,7 @@ local CommF = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("CommF_")
 -- Thứ tự tab trên thanh bên (trên xuống dưới) = thứ tự tạo
 local ShopTab        = Window:CreateTab("Shop")
 local StatusTab      = Window:CreateTab("Status")
+local LocalPlayerTab = Window:CreateTab("Local Player")
 local SettingFarmTab = Window:CreateTab("Setting Farm")
 local SkillTab       = Window:CreateTab("Hold and Select Skill")
 local FarmingTab     = Window:CreateTab("Farming")
@@ -4110,6 +4104,558 @@ do
     AddButton(AbilitiesSection, "Buso Haki [ $25,000 Beli ]",         function() InvokeComm("BuyHaki", "Buso") end)
     AddButton(AbilitiesSection, "Observation haki [ $750,000 Beli ]", function() InvokeComm("KenTalk", "Buy") end)
     AddButton(AbilitiesSection, "Soru [ $100,000 Beli ]",             function() InvokeComm("BuyHaki", "Soru") end)
+end
+
+-- =====================================================
+-- TAB: LOCAL PLAYER — port từ Banana Cat (DevxBananaCat 4063-4735, tab "LocalPlayer")
+--   Stop Tween, Fix UI Button Game, Show Item, Open Devil Fruit Shop (+ Mirage), Open Title, Open Color,
+--   Select Stats + Auto Stats, Change Team, Noclip,
+--   Select Npc + Teleport To Npc, Select Island + Teleport To Island, Teleport Mirage, Teleport Prehistoric Island
+-- Bỏ qua:
+--   * Load config in Web / Push Data To Web: gọi dịch vụ cfg.banana-hub.xyz bằng Key của Banana, hub này không có.
+--   * Auto Translate: trong file banana chỉ lưu cờ SaveSettings, không có đoạn nào đọc cờ đó nên không có gì để port.
+--   * Select Team: chỉ lưu vào Settings, dùng cho tự chọn team lúc vào game của banana; hub chưa có chỗ dùng.
+-- Khác bản gốc:
+--   * Bay bằng BnnToTarget của hub (bản gốc dùng toTarget có cổng/portal; hub bỏ phần đó nên đảo xa sẽ bay lâu).
+--   * Show Item: quét kho đồ ít nhất một lần dù kho ngắn (gốc dùng "while CanvasPosition < max" nên kho ngắn quét 0 lần).
+--   * Select Npc: danh sách bỏ trùng tên, tìm lại NPC lúc chạy thay vì giữ model lúc load (model có thể bị stream mất).
+--   * Noclip: có vòng Stepped riêng, tắt thì trả CanCollide; không đụng getgenv().noclip của khối bay.
+--   * Chưa lưu cài đặt vào file.
+-- =====================================================
+do
+    local Workspace = workspace
+    local CoreGui   = game:GetService("CoreGui")
+    local LPRemotes = ReplicatedStorage:WaitForChild("Remotes")
+
+    local function LPNotify(text)
+        pcall(function()
+            Window:Notify({ Title = "PhongdzHub", Content = text, Duration = 3 })
+        end)
+    end
+
+    local function AddButton(section, name, callback)
+        local function run()
+            local ok, err = pcall(callback)
+            if not ok then LPNotify(name .. ": lỗi " .. tostring(err)) end
+        end
+        local made = false
+        if type(section.CreateActionButton) == "function" then
+            made = pcall(function()
+                section:CreateActionButton({
+                    Name         = name,
+                    Callback     = run,
+                    Height       = 36,
+                    ButtonWidth  = 88,
+                    ButtonHeight = 26,
+                    TextSize     = 11,
+                })
+            end)
+        end
+        if not made then
+            section:CreateButton({ Name = name, Callback = run })
+        end
+    end
+
+    local function GetHrp()
+        local char = lp.Character
+        return char and char:FindFirstChild("HumanoidRootPart")
+    end
+
+    -- ---------- Sea (CheckPlaceId của banana: 1 = Sea 3, 2 = Sea 2, 3 = Sea 1) ----------
+    local function SeaIndex()
+        local id = game.PlaceId
+        if id == 2753915549 or id == 85211729168715 then return 1 end
+        if id == 4442272183 or id == 79091703265657 then return 2 end
+        if id == 7449423635 or id == 100117331123089 then return 3 end
+        return nil
+    end
+
+    -- ---------- Section ----------
+    local PlayerSection = LocalPlayerTab:CreateSection("Local Player")
+
+    AddButton(PlayerSection, "Stop Tween", function()
+        getgenv().noclip = false
+        CancelFlight()
+    end)
+
+    AddButton(PlayerSection, "Fix UI Button Game", function()
+        require(ReplicatedStorage.Modules.LastInput).IsMobile = function() return true end
+        task.wait(0.5)
+        local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
+        if hum then hum.Health = 0 end
+    end)
+
+    -- ---------- Show Item (4275-4486) ----------
+    local function HideMainHud(hidden)
+        local main = lp.PlayerGui:FindFirstChild("Main")
+        if not main then return end
+        for _, name in ipairs({ "MenuButton", "HP", "Energy", "Compass" }) do
+            pcall(function() main[name].Visible = not hidden end)
+        end
+        for _, child in ipairs(main:GetChildren()) do
+            if child:IsA("ImageButton") then child.Visible = not hidden end
+        end
+    end
+
+    local function CommaFormat(n)
+        return tostring(n):reverse():gsub("%d%d%d", "%1,"):reverse():gsub("^,", "")
+    end
+
+    local function ShowItem()
+        local expChat = CoreGui:FindFirstChild("ExperienceChat")
+        local bubble  = expChat and expChat:FindFirstChild("bubbleChat")
+        if not bubble then LPNotify("Không thấy ExperienceChat.bubbleChat.") return end
+
+        -- Đang hiện → bấm lần nữa để tắt
+        if bubble:FindFirstChild("Right") then
+            HideMainHud(false)
+            for _, child in ipairs(bubble:GetChildren()) do
+                if child.Name == "Left" or child.Name == "Right" or child.Name == "Fragments" then
+                    child:Destroy()
+                end
+            end
+            return
+        end
+
+        local inventory = require(ReplicatedStorage:WaitForChild("Controllers"):WaitForChild("UI"):WaitForChild("Inventory"))
+        if not inventory.IsOpen then
+            inventory:Open()
+            task.wait(2)
+        end
+
+        local container = lp.PlayerGui:WaitForChild("Inventory").Frame.Main.PageContent.Inner.TileGrid.Inner.Container
+        local seen, tiles = {}, {}
+        container.CanvasPosition = Vector2.zero
+        local maxY = math.max(0, container.CanvasSize.Y.Offset - container.AbsoluteWindowSize.Y)
+        local y = 0
+        repeat
+            container.CanvasPosition = Vector2.new(0, y)
+            task.wait(0.1)
+            for _, tile in ipairs(container:GetChildren()) do
+                local details = tile:FindFirstChild("Details")
+                local line1   = details and details:FindFirstChild("Line-1")
+                if line1 then
+                    local line2 = details:FindFirstChild("Line-2")
+                    local key   = line1.ContentText .. (line2 and line2.ContentText or "")
+                    if not seen[key] then
+                        seen[key] = true
+                        table.insert(tiles, tile:Clone())
+                    end
+                end
+            end
+            y += 40
+        until y > maxY + 40
+
+        for _, name in ipairs({ "Left", "Right" }) do
+            local old = bubble:FindFirstChild(name)
+            if old then old:Destroy() end
+        end
+
+        local function column(name, position)
+            local frame = Instance.new("Frame")
+            frame.Name = name
+            frame.BackgroundTransparency = 1
+            frame.Position = position
+            frame.Size = UDim2.new(0.5, 0, 1, 0)
+            frame.Parent = bubble
+            local list = Instance.new("UIListLayout", frame)
+            list.FillDirection = Enum.FillDirection.Vertical
+            list.HorizontalAlignment = Enum.HorizontalAlignment.Center
+            list.SortOrder = Enum.SortOrder.LayoutOrder
+            list.Padding = UDim.new(0, 10)
+            return frame
+        end
+        local function grid(parent, order)
+            local holder = Instance.new("Frame")
+            holder.BackgroundTransparency = 1
+            holder.Size = UDim2.new(1, 0, 0, 0)
+            holder.AutomaticSize = Enum.AutomaticSize.Y
+            holder.LayoutOrder = order
+            holder.Parent = parent
+            local layout = Instance.new("UIGridLayout", holder)
+            layout.CellPadding = UDim2.new(0, 8, 0, 8)
+            layout.CellSize = UDim2.new(0, 70, 0, 70)
+            layout.FillDirectionMaxCells = 8
+            layout.FillDirection = Enum.FillDirection.Horizontal
+            layout.SortOrder = Enum.SortOrder.LayoutOrder
+            return holder
+        end
+
+        local left  = column("Left",  UDim2.new(0, 0, 0, 0))
+        local right = column("Right", UDim2.new(0.5, 0, 0, 0))
+        local leftGrid, rightGrid = grid(left, 1), grid(right, 1)
+
+        -- Trái ác quỷ chỉ giữ hai icon này (gốc: ImageRectOffset 218,225 và 436,225); vật phẩm khác sang trái
+        local keepFruit = { Vector2.new(218, 225), Vector2.new(436, 225) }
+        for _, tile in ipairs(tiles) do
+            local category = tile.Details.Category.ContentText
+            if category == "Blox Fruit" and table.find(keepFruit, tile.ImageRectOffset) then
+                tile.Parent = rightGrid
+            elseif category ~= "Blox Fruit" then
+                tile.Parent = leftGrid
+            end
+        end
+
+        -- Võ đã mua: hỏi Buy<Tên> với tham số true, trả 1 là đã sở hữu
+        local styleGrid = grid(right, 100)
+        local styles = {
+            Superhuman     = Vector2.new(3, 2),
+            DeathStep      = Vector2.new(4, 3),
+            ElectricClaw   = Vector2.new(2, 0),
+            SharkmanKarate = Vector2.new(0, 0),
+            DragonTalon    = Vector2.new(1, 5),
+            Godhuman       = "rbxassetid://10338473987",
+        }
+        local icons, owned = {}, {}
+        for styleName, art in pairs(styles) do
+            local ok, res = pcall(function() return LPRemotes.CommF_:InvokeServer("Buy" .. styleName, true) end)
+            if ok and res == 1 then
+                local icon = Instance.new("ImageLabel", styleGrid)
+                icon.BackgroundTransparency = 1
+                if type(art) == "string" then
+                    icon.Image = art
+                else
+                    icon.Image = "rbxassetid://9945562382"
+                    icon.ImageRectSize = Vector2.new(100, 100)
+                    icon.ImageRectOffset = art * 100
+                end
+                icons[styleName] = icon
+                table.insert(owned, styleName)
+            end
+        end
+
+        local function backpackTool(styleName)
+            for _, tool in ipairs(lp.Backpack:GetChildren()) do
+                if tool.Name:gsub(" ", "") == styleName then return tool end
+            end
+        end
+
+        -- Gắn level võ lên icon: gọi Buy<Tên> để lấy tool vào Backpack rồi đọc Level
+        task.spawn(function()
+            local pending = #owned
+            local done = 0
+            while done < pending and bubble:FindFirstChild("Right") do
+                for styleName, icon in pairs(icons) do
+                    if not icon:FindFirstChild("Ditme") then
+                        pcall(function() LPRemotes.CommF_:InvokeServer("Buy" .. styleName) end)
+                        task.wait(0.1)
+                        local tool = backpackTool(styleName)
+                        if tool then
+                            local level = tool:WaitForChild("Level", 5)
+                            if level then
+                                local label = Instance.new("TextLabel")
+                                label.Name = "Ditme"
+                                label.BackgroundTransparency = 1
+                                label.Size = UDim2.new(0.5, 0, 0.5, 0)
+                                label.Position = UDim2.new(0.5, 0, 0.5, 0)
+                                label.Font = Enum.Font.GothamBold
+                                label.TextColor3 = Color3.fromRGB(255, 255, 255)
+                                label.TextSize = 10
+                                label.TextXAlignment = Enum.TextXAlignment.Right
+                                label.TextYAlignment = Enum.TextYAlignment.Bottom
+                                label.ZIndex = 5
+                                label.Text = level.Value
+                                label.Parent = icon
+                                done += 1
+                            end
+                        end
+                    end
+                end
+                task.wait()
+            end
+        end)
+
+        task.wait(2)
+        local main = lp.PlayerGui.Main
+        main.AwakeningToggler.Visible = true
+        local awaken = main.AwakeningToggler:Clone()
+        awaken.LayoutOrder = 101
+        main.AwakeningToggler.Visible = false
+        awaken.Parent = right
+        awaken.Size = UDim2.new(1, 0, 0.3, 0)
+
+        local fragments = main.Fragments:Clone()
+        fragments.Parent = bubble
+        fragments.Position = UDim2.new(0, 6, 0.85799, 0)
+        fragments.Text = "\198\146" .. CommaFormat(lp.Data.Fragments.Value)
+
+        task.wait(2)
+        HideMainHud(true)
+        pcall(function() inventory:Close() end)
+    end
+    AddButton(PlayerSection, "Show Item", ShowItem)
+
+    -- ---------- Mở giao diện game ----------
+    AddButton(PlayerSection, "Open Devil Fruit Shop", function()
+        local shop = require(ReplicatedStorage.Controllers.UI.FruitShop)
+        shop.init()
+        shop:Open()
+    end)
+    AddButton(PlayerSection, "Open Devil Fruit Shop Mirage", function()
+        local shop = require(ReplicatedStorage.Controllers.UI.FruitShop)
+        shop.init()
+        shop:Open("AdvancedFruitDealer")
+    end)
+    AddButton(PlayerSection, "Open Title", function()
+        lp.PlayerGui.Main.Titles.Visible = true
+    end)
+    AddButton(PlayerSection, "Open Color", function()
+        lp.PlayerGui.Main.Colors.Visible = true
+    end)
+
+    -- ---------- Auto Stats (4503-4539) ----------
+    local STAT_OPTIONS = { "Melee", "Defense", "Sword", "Gun", "Demon Fruit" }
+    local selectedStats, autoStats, statsRunning = {}, false, false
+
+    PlayerSection:CreateMultiSelectionBox({
+        Name     = "Select Stats",
+        Options  = STAT_OPTIONS,
+        Height   = 140,
+        Callback = function(list)
+            selectedStats = list
+        end,
+    })
+
+    PlayerSection:CreateToggle({
+        Name     = "Auto Stats",
+        Default  = false,
+        Callback = function(enabled)
+            autoStats = enabled == true
+            if not autoStats or statsRunning then return end
+            statsRunning = true
+            task.spawn(function()
+                while autoStats and not Window.Destroyed do
+                    task.wait(0.3)
+                    pcall(function()
+                        for _, stat in ipairs(selectedStats) do
+                            if not autoStats then break end
+                            if lp.Data.Points.Value > 0 and lp.Data.Stats[stat].Level.Value < 2800 then
+                                LPRemotes.CommF_:InvokeServer("AddPoint", stat, 9999)
+                                task.wait(3)
+                            end
+                        end
+                    end)
+                end
+                statsRunning = false
+            end)
+        end,
+    })
+
+    PlayerSection:CreateSelectionBox({
+        Name        = "Change Team",
+        Options     = { "Pirates", "Marines" },
+        Placeholder = "Chọn team để đổi ngay",
+        Height      = 70,
+        Callback    = function(option)
+            if option then
+                pcall(function() LPRemotes.CommF_:InvokeServer("SetTeam", option) end)
+            end
+        end,
+    })
+
+    -- ---------- Noclip (4560-4562) ----------
+    local userNoclip = false
+    RunService.Stepped:Connect(function()
+        if not userNoclip then return end
+        local char = lp.Character
+        if not char then return end
+        for _, part in ipairs(char:GetDescendants()) do
+            if part:IsA("BasePart") and part.CanCollide then
+                part.CanCollide = false
+            end
+        end
+    end)
+    PlayerSection:CreateToggle({
+        Name     = "Noclip",
+        Default  = false,
+        Callback = function(enabled)
+            userNoclip = enabled == true
+            if not userNoclip and not getgenv().noclip then
+                local char = lp.Character
+                if char then
+                    for _, part in ipairs(char:GetDescendants()) do
+                        if part:IsA("BasePart") then part.CanCollide = true end
+                    end
+                end
+            end
+        end,
+    })
+
+    -- ---------- Teleport (4704-4727 + vòng 2549-2590 của khối toTarget) ----------
+    local function LoadedNpc(name)
+        local hrp = GetHrp()
+        local best, bestDist = nil, math.huge
+        for _, folder in ipairs({ Workspace:FindFirstChild("NPCs"), ReplicatedStorage:FindFirstChild("NPCs") }) do
+            if folder then
+                for _, npc in ipairs(folder:GetChildren()) do
+                    local nHrp = npc:FindFirstChild("HumanoidRootPart")
+                    if npc.Name == name and nHrp then
+                        local d = hrp and (hrp.Position - nHrp.Position).Magnitude or 0
+                        if d < bestDist then best, bestDist = npc, d end
+                    end
+                end
+            end
+        end
+        return best
+    end
+
+    local npcNames, npcSeen = {}, {}
+    for _, folder in ipairs({ Workspace:FindFirstChild("NPCs"), ReplicatedStorage:FindFirstChild("NPCs") }) do
+        if folder then
+            for _, npc in ipairs(folder:GetChildren()) do
+                if not npcSeen[npc.Name] and not string.find(npc.Name, "Boat") and not string.find(npc.Name, "Set Home") then
+                    npcSeen[npc.Name] = true
+                    table.insert(npcNames, npc.Name)
+                end
+            end
+        end
+    end
+    table.sort(npcNames)
+
+    -- Danh sách đảo theo sea; dòng nào đọc từ _WorldOrigin.Locations thì tính lúc chạy
+    local function LocationCF(name)
+        local origin = Workspace:FindFirstChild("_WorldOrigin")
+        local locs = origin and origin:FindFirstChild("Locations")
+        local part = locs and locs:FindFirstChild(name)
+        return part and part.CFrame
+    end
+
+    local ISLANDS = {
+        [1] = {
+            ["Start Island"] = CFrame.new(1071.2832, 16.3085976, 1426.86792),
+            ["Marine Start"] = CFrame.new(-2573.3374, 6.88881969, 2046.99817),
+            ["Middle Town"] = CFrame.new(-655.824158, 7.88708115, 1436.67908),
+            Jungle = CFrame.new(-1249.77222, 11.8870859, 341.356476),
+            ["Pirate Village"] = CFrame.new(-1122.34998, 4.78708982, 3855.91992),
+            Desert = CFrame.new(1094.14587, 6.47350502, 4192.88721),
+            ["Frozen Village"] = CFrame.new(1198.00928, 27.0074959, -1211.73376),
+            MarineFord = CFrame.new(-4505.375, 20.687294, 4260.55908),
+            Colosseum = CFrame.new(-1428.35474, 7.38933945, -3014.37305),
+            ["Sky 1st Floor"] = CFrame.new(-4970.21875, 717.707275, -2622.35449),
+            ["Sky 2st Floor"] = CFrame.new(-4813.0249, 903.708557, -1912.69055),
+            ["Sky 3st Floor"] = CFrame.new(-7952.31006, 5545.52832, -320.704956),
+            Prison = CFrame.new(4854.16455, 5.68742752, 740.194641),
+            ["Magma Village"] = CFrame.new(-5231.75879, 8.61593437, 8467.87695),
+            ["UndeyWater City"] = CFrame.new(61163.8516, 11.7796879, 1819.78418),
+            ["Fountain City"] = CFrame.new(5132.7124, 4.53632832, 4037.8562),
+            ["House Cyborg's"] = CFrame.new(6262.72559, 71.3003616, 3998.23047),
+            ["Shank's Room"] = CFrame.new(-1442.16553, 29.8788261, -28.3547478),
+            ["Mob Island"] = CFrame.new(-2850.20068, 7.39224768, 5354.99268),
+        },
+        [2] = {
+            ["First Spot"] = CFrame.new(82.9490662, 18.0710983, 2834.98779),
+            ["Kingdom of Rose"] = function() return LocationCF("Kingdom of Rose") end,
+            ["Dark Ares"] = function() return LocationCF("Dark Arena") end,
+            ["Flamingo Mansion"] = CFrame.new(-390.096313, 331.886475, 673.464966),
+            ["Flamingo Room"] = CFrame.new(2302.19019, 15.1778421, 663.811035),
+            ["Green bit"] = CFrame.new(-2372.14697, 72.9919434, -3166.51416),
+            Cafe = CFrame.new(-385.250916, 73.0458984, 297.388397),
+            Factroy = CFrame.new(430.42569, 210.019623, -432.504791),
+            Colosseum = CFrame.new(-1836.58191, 44.5890656, 1360.30652),
+            ["Ghost Island"] = CFrame.new(-5571.84424, 195.182297, -795.432922),
+            ["Ghost Island 2nd"] = CFrame.new(-5931.77979, 5.19706631, -1189.6908),
+            ["Snow Mountain"] = CFrame.new(1384.68298, 453.569031, -4990.09766),
+            ["Hot and Cold"] = CFrame.new(-6026.96484, 14.7461271, -5071.96338),
+            ["Magma Side"] = CFrame.new(-5478.39209, 15.9775667, -5246.9126),
+            ["Cursed Ship"] = CFrame.new(902.059143, 124.752518, 33071.8125),
+            ["Frosted Island"] = CFrame.new(5400.40381, 28.21698, -6236.99219),
+            ["Forgotten Island"] = CFrame.new(-3043.31543, 238.881271, -10191.5791),
+            ["Usoapp Island"] = CFrame.new(4748.78857, 8.35370827, 2849.57959),
+            ["Raids Low"] = CFrame.new(-5554.95313, 329.075623, -5930.31396),
+            Minisky = CFrame.new(-260.358917, 49325.7031, -35259.3008),
+        },
+        [3] = {
+            ["Port Town"] = CFrame.new(-287, 30, 5388),
+            ["Hydar Island"] = CFrame.new(3399.32227, 72.4142914, 1572.99963,
+                -0.809679806, -4.48284467E-8, 0.586871922,
+                2.42332163E-8, 1, 1.09818842E-7,
+                -0.586871922, 1.0313989E-7, -0.809679806),
+            ["Room Enma/Yama & Secret Temple"] = CFrame.new(5247, 7, 1097),
+            ["House Hydar Island"] = CFrame.new(5245, 602, 251),
+            ["Great Tree"] = CFrame.new(2443, 36, -6573),
+            ["Castle on the sea"] = CFrame.new(-5500, 314, -2855),
+            Mansion = CFrame.new(-12548, 337, -7481),
+            ["Floating Turtle"] = CFrame.new(-10016, 332, -8326),
+            ["Haunted Castle"] = CFrame.new(-9509.34961, 142.130661, 5535.16309),
+            ["Peanut Island"] = CFrame.new(-2131, 38, -10106),
+            ["Ice Cream Island"] = CFrame.new(-950, 59, -10907),
+            CakeLoaf = CFrame.new(-1762, 38, -11878),
+            Tiki = CFrame.new(-16204.0810546875, 9.0863618850708, 479.2259521484375),
+        },
+    }
+    local islandTable = ISLANDS[SeaIndex() or 0] or {}
+    local islandNames = {}
+    for name in pairs(islandTable) do table.insert(islandNames, name) end
+    table.sort(islandNames)
+
+    local selectedNpc, selectedIsland = nil, nil
+    local tp = { npc = false, island = false, mirage = false, prehistoric = false }
+
+    local function StopTeleportIfIdle()
+        if not (tp.npc or tp.island or tp.mirage or tp.prehistoric) then
+            pcall(CancelFlight)
+        end
+    end
+
+    local TeleportSection = LocalPlayerTab:CreateSection("Teleport")
+
+    TeleportSection:CreateSelectionBox({
+        Name        = "Select Npc",
+        Options     = npcNames,
+        Placeholder = "Chọn NPC",
+        Height      = 140,
+        Callback    = function(option) selectedNpc = option end,
+    })
+    TeleportSection:CreateToggle({
+        Name = "Teleport To Npc", Default = false,
+        Callback = function(enabled) tp.npc = enabled == true StopTeleportIfIdle() end,
+    })
+
+    TeleportSection:CreateSelectionBox({
+        Name        = "Select Island",
+        Options     = islandNames,
+        Placeholder = SeaIndex() and "Chọn đảo" or "Không nhận ra Sea",
+        Height      = 140,
+        Callback    = function(option) selectedIsland = option end,
+    })
+    TeleportSection:CreateToggle({
+        Name = "Teleport To Island", Default = false,
+        Callback = function(enabled) tp.island = enabled == true StopTeleportIfIdle() end,
+    })
+    TeleportSection:CreateToggle({
+        Name = "Teleport Mirage", Default = false,
+        Callback = function(enabled) tp.mirage = enabled == true StopTeleportIfIdle() end,
+    })
+    TeleportSection:CreateToggle({
+        Name = "Teleport Prehistoric Island", Default = false,
+        Callback = function(enabled) tp.prehistoric = enabled == true StopTeleportIfIdle() end,
+    })
+
+    -- Vòng teleport 0.25s (banana 5757-5790); dòng nào return thì các toggle sau không chạy trong vòng đó
+    task.spawn(function()
+        while not Window.Destroyed do
+            task.wait(0.25)
+            pcall(function()
+                if tp.island and selectedIsland then
+                    local entry = islandTable[selectedIsland]
+                    local cf = type(entry) == "function" and entry() or entry
+                    if typeof(cf) == "CFrame" then BnnToTarget(cf) end
+                end
+                if tp.npc and selectedNpc then
+                    local npc = LoadedNpc(selectedNpc)
+                    if npc then BnnToTarget(npc.HumanoidRootPart.CFrame) end
+                end
+                if tp.mirage and Workspace.Map:FindFirstChild("MysticIsland") then
+                    local npc = LoadedNpc("Advanced Fruit Dealer")
+                    if npc then BnnToTarget(npc.HumanoidRootPart.CFrame) return end
+                end
+                if tp.prehistoric and Workspace.Map:FindFirstChild("PrehistoricIsland") then
+                    local npc = LoadedNpc("Fossil Expert")
+                    if npc then BnnToTarget(npc.HumanoidRootPart.CFrame) return end
+                end
+            end)
+        end
+    end)
 end
 
 -- STARTUP
