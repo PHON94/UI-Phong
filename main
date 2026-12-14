@@ -11,13 +11,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-    OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {1, 1, 1, 1},
-    TabBatchDelay       = 8,
-    TabRevealStagger    = 10,
 })
 
 -- SERVICES
@@ -35,6 +28,7 @@ local StatusTab      = Window:CreateTab("Status")
 local SettingFarmTab = Window:CreateTab("Setting Farm")
 local SkillTab       = Window:CreateTab("Hold and Select Skill")
 local FarmingTab     = Window:CreateTab("Farming")
+local V4Tab          = Window:CreateTab("V4")
 
 
 -- SHARED UTILS
@@ -3186,6 +3180,602 @@ MasterySection:CreateToggle({
         end
     end,
 })
+
+-- =====================================================
+-- TAB: V4 — port từ Banana Cat (DevxBananaCat)
+--   AutoTrialV4 (17012-17197)     Auto Trial: tự đi tới cửa Temple of Time, vào trial theo race
+--                                 (Human, Skypiea, Fishman, Mink, Ghoul, Cyborg), xong tự tắt
+--   PlayerTrial + vòng Kill (17199-17305)  Kill players When complete Trial
+--   AttackFunctionnhungSuperTrial (6049)   AOE không animation, có tính cả người chơi
+-- Bỏ qua: Hop Server [Trial Or Pull Lever], Stack Train With Trial Race, Multi Trial / Select Players Multi
+--   (hub chưa có danh sách chọn nhiều người), UsedualFlock, kiểm tra DetectNameAbility ở Auto Turn On V3.
+-- Khác bản gốc:
+--   * Region3 đã bị Roblox bỏ → kiểm tra người chơi trong vùng Forcefield bằng PointToObjectSpace.
+--   * hasCooldownChanged của gốc dùng biến upvalue bị che nên so sánh sai; ở đây lưu giá trị cooldown
+--     cuối cùng theo từng mục tiêu. Mục tiêu vừa dùng skill → bay lên cao 50 studs né 0.75s.
+--   * Bấm Ken (E) có throttle 3s thay vì sinh thêm một luồng mỗi vòng lặp.
+--   * Skill dùng chung bộ chọn skill ở tab Hold and Select Skill (SkillApi).
+--   * Chưa lưu cài đặt vào file.
+-- =====================================================
+do
+    local Workspace = workspace
+    local VIM       = game:GetService("VirtualInputManager")
+    local Lighting  = game:GetService("Lighting")
+
+    local V4 = {
+        trial     = false,   -- Auto Trial
+        doorV3    = false,   -- Auto Turn On V3 Near Door
+        resetChar = false,   -- Auto Reset Character
+        kill      = false,   -- Kill players When complete Trial
+        weapon    = "Melee", -- Select Weapon Attack Trial
+        useSkill  = false,   -- Use Skill when Kill Player
+        onlyKen   = false,   -- Just Use Skill when Player Active Ken
+    }
+
+    local TRIAL_DOOR_CF = CFrame.new(28282.5703125, 14896.8505859375, 105.1042709350586)
+    local TRIAL_NAMES = {
+        "Trial of the Machine", "Trial of Speed", "Trial of Strength", "Trial of Water",
+        "Trial of the King", "Trial of Carnage", "Trial of Flames",
+    }
+    local SKILL_ORDER = { "Melee", "Sword", "Gun", "Blox Fruit" }
+    local COOLDOWN_KEYS = { "GunCooldown", "MeleeCooldown", "SwordCooldown", "BloxFruitCooldown" }
+
+    local verifiedTrial = false -- getgenv().VerifyTrial của gốc
+    local unsupportedWarned = false
+
+    -- ---------- UI ----------
+    local TrialSection = V4Tab:CreateSection("Race V4 Trial")
+    local V4Status = TrialSection:CreateLabel({ Name = "Trial: ⚫ OFF" })
+    local function SetStatus(text)
+        pcall(function() V4Status:Set(text) end)
+    end
+
+    -- ---------- Hàm dùng chung ----------
+    local function GetHrp()
+        local char = lp.Character
+        return char and char:FindFirstChild("HumanoidRootPart")
+    end
+
+    local function IsDead()
+        local char = lp.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        return not hum or hum.Health <= 0
+    end
+
+    local function Alive(m)
+        if not m or not m.Parent then return false end
+        local hum = m:FindFirstChildWhichIsA("Humanoid")
+        return hum ~= nil and hum.Health > 0 and m:FindFirstChild("HumanoidRootPart") ~= nil
+    end
+
+    local function RaidTimerVisible()
+        local ok, v = pcall(function() return lp.PlayerGui.Main.TopHUDList.RaidTimer.Visible end)
+        return ok and v == true
+    end
+
+    -- GetTempleOfTime (5136): Temple chưa bị client "mượn" (ClientBorrowed)
+    local function GetTemple()
+        local map = Workspace:FindFirstChild("Map")
+        local temple = map and map:FindFirstChild("Temple of Time")
+        if temple and not temple:GetAttribute("ClientBorrowed") then return temple end
+        return nil
+    end
+
+    local function Forcefield()
+        local map = Workspace:FindFirstChild("Map")
+        local temple = map and map:FindFirstChild("Temple of Time")
+        local border = temple and temple:FindFirstChild("FFABorder")
+        return border and border:FindFirstChild("Forcefield")
+    end
+
+    local function Loc(name)
+        local origin = Workspace:FindFirstChild("_WorldOrigin")
+        local locs = origin and origin:FindFirstChild("Locations")
+        return locs and locs:FindFirstChild(name)
+    end
+
+    local function DistTo(position)
+        local hrp = GetHrp()
+        if not hrp or not position then return math.huge end
+        return (hrp.Position - position).Magnitude
+    end
+
+    local function InTrial(locName, radius)
+        local p = Loc(locName)
+        return p ~= nil and DistTo(p.Position) <= (radius or 1000)
+    end
+
+    local function VerifyNearbyTrial()
+        for _, name in ipairs(TRIAL_NAMES) do
+            local p = Loc(name)
+            if p and DistTo(p.Position) < 1500 then return true end
+        end
+        return false
+    end
+
+    local function PressKey(code)
+        pcall(function() VIM:SendKeyEvent(true, code, false, game) end)
+        task.wait()
+        pcall(function() VIM:SendKeyEvent(false, code, false, game) end)
+    end
+
+    local function EquipTip(tip)
+        local tool = NameWeapon(tip)
+        local char = lp.Character
+        local hum  = char and char:FindFirstChildOfClass("Humanoid")
+        if tool and hum and tool.Parent ~= char then
+            pcall(function() hum:EquipTool(tool) end)
+        end
+        return tool
+    end
+
+    -- Đặt điểm ngắm cho skill trái (hook trong khối Hold and Select Skill, hiệu lực 0.5s)
+    local function SetAim(cf)
+        local env = getgenv()
+        env.AimPos        = cf
+        env.PhongAimUntil = tick() + 0.5
+        pcall(SkillApi.EnsureAimHook)
+    end
+
+    -- Bấm skill đã chọn (tab Hold and Select Skill) của vũ khí đầu tiên đang sẵn sàng
+    local function PressAnySkill(aimCf)
+        if aimCf then SetAim(aimCf) end
+        for _, tip in ipairs(SKILL_ORDER) do
+            local tool = NameWeapon(tip)
+            local key = tool and SkillApi.FindReadyKey(tool, true)
+            if key then
+                EquipTip(tip)
+                SkillApi.PressAsync(key, tip)
+                return true
+            end
+        end
+        return false
+    end
+
+    -- ---------- Quái trong trial ----------
+    -- TrialHuman (16880) / TrialGhoul (16892)
+    local function TrialMob(locName)
+        local loc = Loc(locName)
+        if not loc or DistTo(loc.Position) > 1000 then return nil end
+        local enemies = Workspace:FindFirstChild("Enemies")
+        if not enemies then return nil end
+        for _, m in ipairs(enemies:GetChildren()) do
+            local r = m:FindFirstChild("HumanoidRootPart")
+            if Alive(m) and r and (r.Position - loc.Position).Magnitude <= 1000 then
+                return m
+            end
+        end
+        return nil
+    end
+
+    local function FightMob(mob, stillValid)
+        repeat
+            task.wait()
+            local r = mob:FindFirstChild("HumanoidRootPart")
+            if not r then break end
+            SizePart(mob)
+            local fruit = SelectedWeapon and SelectedWeapon:Get() == "Blox Fruit"
+            ToTarget(r.CFrame * CFrame.new(fruit and -7 or 7, 20, 0))
+            ClickM1(mob)
+        until not V4.trial or not Alive(mob) or not stillValid()
+    end
+
+    local function RunKillMobTrial(locName)
+        repeat
+            task.wait()
+            local mob = TrialMob(locName)
+            if mob then
+                FightMob(mob, function() return RaidTimerVisible() and InTrial(locName) end)
+            end
+        until not V4.trial or not RaidTimerVisible() or not InTrial(locName)
+    end
+
+    -- GetSeaBeastTrial (16915)
+    local function GetSeaBeastTrial()
+        local map = Workspace:FindFirstChild("Map")
+        if not map or not map:FindFirstChild("FishmanTrial") then return nil end
+        local water = Loc("Trial of Water")
+        local beasts = Workspace:FindFirstChild("SeaBeasts")
+        if not water or not beasts then return nil end
+        for _, b in ipairs(beasts:GetChildren()) do
+            local r = b:FindFirstChild("HumanoidRootPart")
+            local hp = b:FindFirstChild("Health")
+            if string.find(b.Name, "SeaBeast") and r and (r.Position - water.Position).Magnitude <= 1500
+                and hp and hp.Value > 0 then
+                return b
+            end
+        end
+        return nil
+    end
+
+    -- TeleportSeabeast2 (16939)
+    local function TeleportSeabeast(beast)
+        local r = beast:FindFirstChild("HumanoidRootPart")
+        if not r then return end
+        if (Vector3.new(0, r.Position.Y, 0) - Vector3.new(0, -60, 0)).Magnitude <= 175 then
+            ToTarget(r.CFrame * CFrame.new(0, 200, 50))
+        else
+            ToTarget(CFrame.new(r.Position.X, 140, r.Position.Z))
+        end
+    end
+
+    local function TempleBarrierUp()
+        local ff = Forcefield()
+        return ff ~= nil and ff.Transparency == 0
+    end
+
+    -- Từng trial theo race (nhánh R == ... trong AutoTrialV4)
+    local function RunRaceTrial(race)
+        if race == "Human" then
+            RunKillMobTrial("Trial of Strength")
+
+        elseif race == "Ghoul" then
+            RunKillMobTrial("Trial of Carnage")
+
+        elseif race == "Skypiea" then
+            repeat
+                task.wait()
+                if InTrial("Trial of the King") then
+                    local map = Workspace:FindFirstChild("Map")
+                    local finish = map and map:FindFirstChild("SkyTrial")
+                        and map.SkyTrial:FindFirstChild("Model")
+                        and map.SkyTrial.Model:FindFirstChild("FinishPart")
+                    if finish then
+                        ToTarget(finish.CFrame)
+                        task.wait(3)
+                    end
+                end
+            until not V4.trial or not RaidTimerVisible() or TempleBarrierUp()
+
+        elseif race == "Fishman" then
+            -- Gốc chỉ lấy con thú biển một lần; ở đây lấy lại mỗi vòng để không bị đứng khi con mới xuất hiện
+            repeat
+                task.wait()
+                if InTrial("Trial of Water", 1500) then
+                    local beast = GetSeaBeastTrial()
+                    local r = beast and beast:FindFirstChild("HumanoidRootPart")
+                    if r then
+                        TeleportSeabeast(beast)
+                        if DistTo(r.Position) < 400 then
+                            PressAnySkill(CFrame.new(r.Position.X, 40, r.Position.Z))
+                        end
+                    end
+                end
+            until not V4.trial or not RaidTimerVisible() or TempleBarrierUp() or not InTrial("Trial of Water", 1500)
+
+        elseif race == "Mink" then
+            repeat
+                task.wait()
+                if InTrial("Trial of Speed") then
+                    local start = Workspace:FindFirstChild("StartPoint")
+                    if start then ToTarget(start.CFrame * CFrame.new(0, 2, 0)) end
+                end
+            until not V4.trial or not RaidTimerVisible() or not InTrial("Trial of Speed")
+
+        elseif race == "Cyborg" then
+            repeat
+                task.wait()
+                ToTarget(TRIAL_DOOR_CF)
+            until not V4.trial or not RaidTimerVisible()
+
+        else
+            if not unsupportedWarned then
+                unsupportedWarned = true
+                Window:Notify({
+                    Title = "PhongdzHub",
+                    Content = "Race " .. tostring(race) .. " chưa có trial trong Auto Trial.",
+                    Duration = 4,
+                })
+            end
+            task.wait(1)
+        end
+    end
+
+    -- CheckMultiPlayerNearDoor (16834), bản rút gọn: >= 2 người khác đứng gần cửa race của họ (< 100 studs)
+    local function PlayersNearDoor(temple)
+        local count = 0
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= lp then
+                local ch   = p.Character
+                local hrp  = ch and ch:FindFirstChild("HumanoidRootPart")
+                local race = p:FindFirstChild("Data") and p.Data:FindFirstChild("Race")
+                if hrp and race then
+                    local ok, door = pcall(function()
+                        return temple[race.Value .. "Corridor"].Door.Door.RightDoor.Union
+                    end)
+                    if ok and door and (hrp.Position - door.Position).Magnitude < 100 then
+                        count += 1
+                    end
+                end
+            end
+        end
+        return count >= 2
+    end
+
+    -- AutoTrialV4 (17012-17197), một bước
+    local function TrialStep()
+        if IsDead() then return end
+        local temple = GetTemple()
+
+        -- Chưa có Temple và không ở gần trial nào: bay tới cửa Temple of Time
+        if not temple and not VerifyNearbyTrial() then
+            SetStatus("Trial: 🧭 Đi tới Temple of Time")
+            ToTarget(TRIAL_DOOR_CF)
+            return
+        end
+
+        local ff = temple and temple:FindFirstChild("FFABorder") and temple.FFABorder:FindFirstChild("Forcefield")
+        local trialPhase = (ff ~= nil and ff.Transparency == 1) or VerifyNearbyTrial()
+
+        if trialPhase then
+            if RaidTimerVisible() then
+                if VerifyNearbyTrial() then verifiedTrial = true end
+
+                -- Chờ được đưa vào khu trial (tối đa 90s)
+                local t0 = tick()
+                repeat task.wait() until not V4.trial or VerifyNearbyTrial() or not RaidTimerVisible() or tick() - t0 > 90
+                if not V4.trial or not RaidTimerVisible() then return end
+
+                local race = lp.Data.Race.Value
+                SetStatus("Trial: ⚔️ Đang làm trial " .. tostring(race))
+                RunRaceTrial(race)
+            else
+                if not temple then return end
+                -- Chưa bắt đầu: đứng ở cửa corridor của race mình
+                local race = lp.Data.Race.Value
+                local ok, door = pcall(function()
+                    return temple[race .. "Corridor"].Door.Door.RightDoor.Union
+                end)
+                if not ok or not door then return end
+                SetStatus("Trial: 🚪 Chờ ở cửa " .. tostring(race))
+                if lp:DistanceFromCharacter(door.Position) > 8 then
+                    ToTarget(door.CFrame)
+                end
+                if V4.doorV3 and PlayersNearDoor(temple) then
+                    PressKey(Enum.KeyCode.T)
+                end
+            end
+        elseif verifiedTrial then
+            -- Trial vừa xong: tắt Auto Trial trừ khi đang bật Auto Reset Character
+            if not V4.resetChar then
+                V4.trial = false
+                pcall(function() ToggleAutoTrial:Set(false) end)
+                SetStatus("Trial: ✅ Xong trial")
+            end
+            verifiedTrial = false
+        end
+    end
+
+    -- ---------- Công tắc trong tab ----------
+    ToggleAutoTrial = TrialSection:CreateToggle({
+        Name     = "Auto Trial",
+        Default  = false,
+        Callback = function(enabled)
+            V4.trial = enabled == true
+            if V4.trial then
+                verifiedTrial = false
+                unsupportedWarned = false
+                SetStatus("Trial: 🟢 ON")
+            else
+                pcall(function() if activeTween then activeTween:Cancel() end end)
+                SetStatus("Trial: ⚫ OFF")
+            end
+        end,
+    })
+
+    TrialSection:CreateToggle({
+        Name     = "Auto Turn On V3 Near Door",
+        Default  = false,
+        Callback = function(enabled) V4.doorV3 = enabled == true end,
+    })
+
+    TrialSection:CreateToggle({
+        Name     = "Auto Reset Character",
+        Default  = false,
+        Callback = function(enabled) V4.resetChar = enabled == true end,
+    })
+
+    TrialSection:CreateLabel({ Name = "Auto Reset: tự chết khi hết trial để qua phần Kill. Khi đó Auto Trial không tự tắt." })
+
+    -- Vòng chạy Auto Trial + Auto Reset Character (vòng gốc 17308-17327)
+    task.spawn(function()
+        while not Window.Destroyed do
+            task.wait(0.1)
+            if V4.trial then pcall(TrialStep) end
+            pcall(function()
+                if V4.resetChar then
+                    local ff = Forcefield()
+                    if ff and ff.Transparency ~= 1 then
+                        local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
+                        if hum and hum.Health > 0 then hum.Health = 0 end
+                    end
+                end
+            end)
+        end
+    end)
+
+    -- =====================================================
+    -- KILL TRIAL
+    -- =====================================================
+    local KillSection = V4Tab:CreateSection("Kill Trial")
+    local KillStatus = KillSection:CreateLabel({ Name = "Kill: ⚫ OFF" })
+
+    KillSection:CreateSelectionBox({
+        Name        = "Select Weapon Attack Trial",
+        Options     = { "Melee", "Sword", "Blox Fruit" },
+        Default     = "Melee",
+        Placeholder = "Chọn vũ khí đánh người chơi",
+        Height      = 90,
+        Callback    = function(option)
+            if option then V4.weapon = option end
+        end,
+    })
+
+    KillSection:CreateToggle({
+        Name     = "Kill players When complete Trial",
+        Default  = false,
+        Callback = function(enabled)
+            V4.kill = enabled == true
+            pcall(function() KillStatus:Set(V4.kill and "Kill: 🟢 ON" or "Kill: ⚫ OFF") end)
+            if V4.kill then
+                SkillApi.EnsureAimHook()
+                if not NameWeapon(V4.weapon) then
+                    Window:Notify({
+                        Title = "PhongdzHub",
+                        Content = "Không thấy vũ khí " .. V4.weapon .. " trong túi.",
+                        Duration = 4,
+                    })
+                end
+            end
+        end,
+    })
+
+    KillSection:CreateToggle({
+        Name     = "Use Skill when Kill Player",
+        Default  = false,
+        Callback = function(enabled) V4.useSkill = enabled == true end,
+    })
+
+    KillSection:CreateToggle({
+        Name     = "Just Use Skill when Player Active Ken",
+        Default  = false,
+        Callback = function(enabled) V4.onlyKen = enabled == true end,
+    })
+
+    KillSection:CreateLabel({ Name = "Bật Kill trước khi vào trial. Chỉ chạy khi Forcefield của Temple đã hạ và còn RaidTimer." })
+
+    -- PlayerTrial (17199): người chơi còn sống đang đứng trong vùng Forcefield
+    local function PlayerTrial()
+        local ff = Forcefield()
+        if not ff then return nil end
+        local half = ff.Size / 2
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= lp then
+                local ch  = p.Character
+                local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+                local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+                if hrp and hum and hum.Health > 0 then
+                    local rel = ff.CFrame:PointToObjectSpace(hrp.Position)
+                    if math.abs(rel.X) <= half.X and math.abs(rel.Y) <= half.Y and math.abs(rel.Z) <= half.Z then
+                        return ch, p
+                    end
+                end
+            end
+        end
+        return nil
+    end
+
+    -- AttackFunctionnhungSuperTrial (6049): AOE 80 studs có cả người chơi (người chơi tính range / 1.5)
+    local function AttackPlayersAOE(range)
+        local char = lp.Character
+        local hrp  = char and char:FindFirstChild("HumanoidRootPart")
+        if not hrp then return end
+        local stun = char:FindFirstChild("Stun")
+        if stun and stun.Value ~= 0 then return end
+
+        local origin = hrp.Position
+        local results, seen = {}, {}
+        local function scan(folder, isPlayerFolder)
+            if not folder then return end
+            for _, model in ipairs(folder:GetChildren()) do
+                local mHrp = model ~= char and model:FindFirstChild("HumanoidRootPart")
+                if mHrp then
+                    local r = isPlayerFolder and range / 1.5 or range
+                    if (mHrp.Position - origin).Magnitude < 10 + r + mHrp.Size.X / 2 then
+                        for _, part in ipairs(model:GetChildren()) do
+                            if part:IsA("BasePart") and BODY_PARTS[part.Name]
+                                and (part.Position - origin).Magnitude <= r + mHrp.Size.X / 2 then
+                                local rig = GetRigOfHitPart(part)
+                                if rig and rig ~= char and not seen[rig] and IsVulnerable(rig) then
+                                    seen[rig] = true
+                                    table.insert(results, { rig, part })
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        scan(Workspace:FindFirstChild("Enemies"), false)
+        scan(Workspace:FindFirstChild("Characters"), true)
+
+        if #results > 0 then FireHits(results) end
+    end
+
+    -- Cooldown của mục tiêu có đổi không (= vừa dùng skill)
+    local lastCooldown = {}
+    local function TargetUsedSkill(target)
+        local attrs = target:GetAttributes()
+        local used = false
+        for _, key in ipairs(COOLDOWN_KEYS) do
+            local v = attrs[key]
+            if type(v) == "number" and v > 0 and lastCooldown[key] ~= v then
+                used = true
+            end
+            lastCooldown[key] = v
+        end
+        return used
+    end
+
+    local function KillRunning()
+        return V4.kill and RaidTimerVisible() and not IsDead()
+    end
+
+    -- Vòng Kill (17214-17305)
+    task.spawn(function()
+        local lastKen = 0
+        while not Window.Destroyed do
+            task.wait(0.1)
+            pcall(function()
+                if not V4.kill then return end
+                local ff = Forcefield()
+                if not ff or ff.Transparency == 1 or not RaidTimerVisible() then return end
+
+                local target, targetPlayer = PlayerTrial()
+                if not target then return end
+                table.clear(lastCooldown)
+                local dodgeUntil = 0
+
+                repeat
+                    task.wait()
+                    local tHrp = target:FindFirstChild("HumanoidRootPart")
+                    local hrp  = GetHrp()
+                    if not tHrp or not hrp then break end
+
+                    -- Bật Ken (E) nếu chưa bật; throttle 3s
+                    local blur = Lighting:FindFirstChild("Blur")
+                    if not (blur and blur.Enabled) and tick() - lastKen > 3 then
+                        lastKen = tick()
+                        task.spawn(PressKey, Enum.KeyCode.E)
+                    end
+                    SetAim(tHrp.CFrame)
+
+                    if TargetUsedSkill(target) then dodgeUntil = tick() + 0.75 end
+                    if tick() < dodgeUntil then
+                        task.spawn(AttackPlayersAOE, 80)
+                        hrp.CFrame = tHrp.CFrame * CFrame.new(0, 50, 0)
+                    else
+                        hrp.CFrame = tHrp.CFrame * CFrame.new(0, 0, 4)
+                    end
+
+                    task.spawn(AttackPlayersAOE, 80)
+                    local tool = EquipTip(V4.weapon)
+
+                    if tool and (V4.useSkill or V4.onlyKen) then
+                        local kenOk = not V4.onlyKen
+                            or (targetPlayer and targetPlayer:GetAttribute("KenActive"))
+                        if kenOk then
+                            local key = SkillApi.FindReadyKey(tool)
+                            if key then SkillApi.PressAsync(key, V4.weapon) end
+                        end
+                    end
+                until not target.Parent
+                    or not Alive(target)
+                    or not KillRunning()
+            end)
+        end
+    end)
+end
 
 -- STARTUP
 task.delay(0.8, function()
