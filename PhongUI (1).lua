@@ -1,6 +1,7 @@
 --[[
-    PhongUI Aurora Crystal v1.18
+    PhongUI Aurora Crystal v1.19
     UI-only library for Roblox Studio experiences you own or are authorized to develop.
+    v1.19: Adds a multi-selection glass box for selecting multiple sea events.
     v1.18: Adds a collapsible multi-group Skill Selector UI with X/C/Z/V/F selection states.
     v1.17: Adds per-wave tab batch sizing during the cinematic intro (e.g. 3 tabs, then 5).
     v1.16: Deploys tab groups visibly during the cinematic intro and tracks live tab progress.
@@ -2581,6 +2582,396 @@ function PhongUI:CreateWindow(options)
                 return selectionBoxApi
             end
 
+            -- Multi-selection glass box for choosing several independent options.
+            -- Single-choice controls should use CreateSelectionBox instead.
+            function api:CreateMultiSelectionBox(control)
+                control = control or {}
+                local optionsList = type(control.Options) == "table" and control.Options or {}
+                local boxHeight = math.clamp(tonumber(control.Height) or 156, 78, 280)
+                local compactHeight = 40
+                local expanded = false
+                local selectedSet = {}
+                local selectedOrder = {}
+
+                local function isAvailable(option)
+                    for _, available in ipairs(optionsList) do
+                        if available == option then
+                            return true
+                        end
+                    end
+                    return false
+                end
+
+                local function copySelected()
+                    local result = {}
+                    for _, option in ipairs(selectedOrder) do
+                        if selectedSet[option] then
+                            table.insert(result, option)
+                        end
+                    end
+                    return result
+                end
+
+                local defaults = control.Defaults
+                if type(defaults) == "table" then
+                    if #defaults > 0 then
+                        for _, option in ipairs(defaults) do
+                            if isAvailable(option) and not selectedSet[option] then
+                                selectedSet[option] = true
+                                table.insert(selectedOrder, option)
+                            end
+                        end
+                    else
+                        for _, option in ipairs(optionsList) do
+                            if defaults[option] == true then
+                                selectedSet[option] = true
+                                table.insert(selectedOrder, option)
+                            end
+                        end
+                    end
+                elseif control.Default ~= nil and isAvailable(control.Default) then
+                    selectedSet[control.Default] = true
+                    table.insert(selectedOrder, control.Default)
+                end
+
+                local holder = make("Frame", {
+                    Name = "MultiSelectionBox",
+                    BackgroundTransparency = 1,
+                    Size = UDim2.new(1, 0, 0, compactHeight),
+                    ClipsDescendants = false,
+                    LayoutOrder = 1 + #section:GetChildren(),
+                }, section)
+
+                local header = make("Frame", {
+                    Name = "SelectionHeader",
+                    BackgroundColor3 = theme.Surface2,
+                    BackgroundTransparency = 0.14,
+                    BorderSizePixel = 0,
+                    Size = UDim2.new(1, 0, 0, compactHeight),
+                }, holder)
+                corner(header, 9)
+                local headerOutline, headerGradient = applyGlass(header, theme, {
+                    BackgroundTransparency = 0.14,
+                    Tint = 0.08 * glassIntensity,
+                    StrokeTransparency = 0.58,
+                    Animated = glassAnimationEnabled,
+                    AnimateStroke = false,
+                    Speed = 9,
+                })
+
+                local heading = textLabel(
+                    header,
+                    tostring(control.Name or "Select multiple items"),
+                    12,
+                    theme.Text,
+                    Enum.Font.GothamMedium
+                )
+                heading.Position = UDim2.fromOffset(11, 0)
+                heading.Size = UDim2.new(0.42, -12, 1, 0)
+
+                local selectedLabel = textLabel(header, "", 11, theme.Accent, Enum.Font.GothamMedium)
+                selectedLabel.TextXAlignment = Enum.TextXAlignment.Right
+                selectedLabel.Position = UDim2.new(0.42, 0, 0, 0)
+                selectedLabel.Size = UDim2.new(0.58, -43, 1, 0)
+
+                local arrowButton = make("TextButton", {
+                    Name = "ExpandArrow",
+                    AutoButtonColor = false,
+                    BackgroundColor3 = theme.Surface,
+                    BackgroundTransparency = 0.35,
+                    BorderSizePixel = 0,
+                    AnchorPoint = Vector2.new(1, 0.5),
+                    Position = UDim2.new(1, -6, 0.5, 0),
+                    Size = UDim2.fromOffset(28, 28),
+                    Text = "⌄",
+                    TextColor3 = theme.Text,
+                    TextSize = 18,
+                    Font = Enum.Font.GothamMedium,
+                }, header)
+                corner(arrowButton, 8)
+                addGlassButtonFX(arrowButton, theme, {
+                    Surface = header,
+                    Outline = headerOutline,
+                    Gradient = headerGradient,
+                    AnimateGradient = false,
+                    Scale = false,
+                    Shine = false,
+                    OutlineTransparency = 0.58,
+                    HoverScale = 1,
+                    PressScale = 1,
+                })
+
+                local panel = make("Frame", {
+                    Name = "OptionsPanel",
+                    Position = UDim2.fromOffset(0, compactHeight + 5),
+                    Size = UDim2.new(1, 0, 0, 0),
+                    BackgroundColor3 = theme.Surface2,
+                    BackgroundTransparency = 1,
+                    BorderSizePixel = 0,
+                    ClipsDescendants = true,
+                    Visible = false,
+                }, holder)
+                corner(panel, 9)
+                local panelStroke = applyGlass(panel, theme, {
+                    BackgroundTransparency = 0.14,
+                    Tint = 0.07 * glassIntensity,
+                    StrokeTransparency = 0.56,
+                    Animated = glassAnimationEnabled,
+                    AnimateStroke = false,
+                    Speed = 10,
+                })
+                panel.BackgroundTransparency = 1
+                panelStroke.Transparency = 1
+
+                local scrolling = make("ScrollingFrame", {
+                    Name = "Options",
+                    Position = UDim2.fromOffset(4, 4),
+                    Size = UDim2.new(1, -8, 1, -8),
+                    BackgroundTransparency = 1,
+                    BorderSizePixel = 0,
+                    CanvasSize = UDim2.new(),
+                    AutomaticCanvasSize = Enum.AutomaticSize.Y,
+                    ScrollBarThickness = 3,
+                    ScrollBarImageColor3 = theme.Accent,
+                }, panel)
+                padding(scrolling, 2, 4, 2, 2)
+                make("UIListLayout", {
+                    Padding = UDim.new(0, 4),
+                    SortOrder = Enum.SortOrder.LayoutOrder,
+                }, scrolling)
+
+                local optionRows = {}
+
+                local function refreshSelection()
+                    local selected = copySelected()
+                    if #selected == 0 then
+                        selectedLabel.Text = tostring(control.Placeholder or "No selection")
+                    elseif #selected <= 2 then
+                        local names = {}
+                        for _, option in ipairs(selected) do
+                            table.insert(names, tostring(option))
+                        end
+                        selectedLabel.Text = table.concat(names, ", ")
+                    else
+                        selectedLabel.Text = tostring(#selected) .. " selected"
+                    end
+
+                    for _, row in ipairs(optionRows) do
+                        local isSelected = selectedSet[row.Value] == true
+                        tween(row.Button, 0.13, {
+                            BackgroundColor3 = isSelected
+                                and theme.Accent:Lerp(theme.Surface, 0.72)
+                                or theme.Surface,
+                        })
+                        row.Indicator.Text = isSelected and "✓" or "○"
+                        row.Indicator.TextColor3 = isSelected and theme.Accent or theme.Muted
+                        row.Label.TextColor3 = isSelected and theme.Text or theme.Muted
+                        row.Outline.Transparency = isSelected and 0.16 or 0.78
+                        row.Outline.Color = isSelected and theme.Accent or theme.Stroke
+                    end
+                end
+
+                local function setExpanded(state)
+                    state = state == true
+                    if expanded == state then return end
+                    expanded = state
+
+                    if expanded then
+                        panel.Visible = true
+                        panel.BackgroundTransparency = 1
+                        panelStroke.Transparency = 1
+                        tween(holder, 0.24, {
+                            Size = UDim2.new(1, 0, 0, compactHeight + 5 + boxHeight),
+                        }, Enum.EasingStyle.Quint)
+                        tween(panel, 0.24, {
+                            Size = UDim2.new(1, 0, 0, boxHeight),
+                            BackgroundTransparency = 0.14,
+                        }, Enum.EasingStyle.Quint)
+                        tween(panelStroke, 0.22, { Transparency = 0.56 })
+                        tween(arrowButton, 0.2, { Rotation = 180 }, Enum.EasingStyle.Quint)
+                    else
+                        tween(holder, 0.2, {
+                            Size = UDim2.new(1, 0, 0, compactHeight),
+                        }, Enum.EasingStyle.Quint)
+                        tween(panel, 0.2, {
+                            Size = UDim2.new(1, 0, 0, 0),
+                            BackgroundTransparency = 1,
+                        }, Enum.EasingStyle.Quint)
+                        tween(panelStroke, 0.16, { Transparency = 1 })
+                        tween(arrowButton, 0.2, { Rotation = 0 }, Enum.EasingStyle.Quint)
+                        task.delay(0.22, function()
+                            if not expanded and panel.Parent then
+                                panel.Visible = false
+                            end
+                        end)
+                    end
+                end
+
+                local function choose(option, nextValue, fireCallback)
+                    if not isAvailable(option) then return false end
+
+                    local isSelected = selectedSet[option] == true
+                    if nextValue == nil then
+                        nextValue = not isSelected
+                    else
+                        nextValue = nextValue == true
+                    end
+
+                    if nextValue and not isSelected then
+                        selectedSet[option] = true
+                        table.insert(selectedOrder, option)
+                    elseif not nextValue and isSelected then
+                        selectedSet[option] = nil
+                        for index = #selectedOrder, 1, -1 do
+                            if selectedOrder[index] == option then
+                                table.remove(selectedOrder, index)
+                                break
+                            end
+                        end
+                    end
+
+                    refreshSelection()
+                    if fireCallback ~= false and type(control.Callback) == "function" then
+                        task.spawn(control.Callback, copySelected(), option, nextValue)
+                    end
+                    return true
+                end
+
+                for index, option in ipairs(optionsList) do
+                    local optionButton = make("TextButton", {
+                        Name = "Option_" .. tostring(index),
+                        AutoButtonColor = false,
+                        BackgroundColor3 = theme.Surface,
+                        BorderSizePixel = 0,
+                        Size = UDim2.new(1, -2, 0, 30),
+                        Text = "",
+                        LayoutOrder = index,
+                    }, scrolling)
+                    corner(optionButton, 7)
+                    local optionOutline, optionGradient = applyGlass(optionButton, theme, {
+                        BackgroundTransparency = 0.16,
+                        Tint = 0.035,
+                        StrokeTransparency = 0.78,
+                        Animated = false,
+                    })
+                    addGlassButtonFX(optionButton, theme, {
+                        Outline = optionOutline,
+                        Gradient = optionGradient,
+                        TintBackground = false,
+                        Shine = false,
+                        OutlineTransparency = 0.78,
+                        HoverScale = 1.008,
+                        PressScale = 0.985,
+                    })
+
+                    local optionLabel = textLabel(optionButton, tostring(option), 11, theme.Muted, Enum.Font.Gotham)
+                    optionLabel.Position = UDim2.fromOffset(10, 0)
+                    optionLabel.Size = UDim2.new(1, -38, 1, 0)
+
+                    local indicator = textLabel(optionButton, "○", 14, theme.Muted, Enum.Font.GothamBold)
+                    indicator.TextXAlignment = Enum.TextXAlignment.Center
+                    indicator.Position = UDim2.new(1, -29, 0, 0)
+                    indicator.Size = UDim2.fromOffset(20, 30)
+
+                    local row = {
+                        Value = option,
+                        Button = optionButton,
+                        Label = optionLabel,
+                        Indicator = indicator,
+                        Outline = optionOutline,
+                    }
+                    table.insert(optionRows, row)
+                    optionButton.MouseButton1Click:Connect(function()
+                        choose(option, nil, true)
+                    end)
+                end
+
+                if #optionsList == 0 then
+                    local emptyLabel = textLabel(
+                        scrolling,
+                        tostring(control.EmptyText or "No options available"),
+                        11,
+                        theme.Muted
+                    )
+                    emptyLabel.Size = UDim2.new(1, -4, 0, 30)
+                    emptyLabel.TextXAlignment = Enum.TextXAlignment.Center
+                end
+
+                arrowButton.MouseButton1Click:Connect(function()
+                    setExpanded(not expanded)
+                end)
+
+                local multiSelectionApi = {}
+
+                function multiSelectionApi:Get()
+                    return copySelected()
+                end
+
+                function multiSelectionApi:Set(option, enabled, fireCallback)
+                    if type(option) == "table" then
+                        local requested = option
+                        local shouldFireCallback = enabled ~= false
+                        selectedSet = {}
+                        selectedOrder = {}
+
+                        if #requested > 0 then
+                            for _, requestedOption in ipairs(requested) do
+                                if isAvailable(requestedOption) and not selectedSet[requestedOption] then
+                                    selectedSet[requestedOption] = true
+                                    table.insert(selectedOrder, requestedOption)
+                                end
+                            end
+                        else
+                            for _, available in ipairs(optionsList) do
+                                if requested[available] == true then
+                                    selectedSet[available] = true
+                                    table.insert(selectedOrder, available)
+                                end
+                            end
+                        end
+
+                        refreshSelection()
+                        if shouldFireCallback and type(control.Callback) == "function" then
+                            task.spawn(control.Callback, copySelected(), nil, nil)
+                        end
+                        return true
+                    end
+                    return choose(option, enabled, fireCallback)
+                end
+
+                function multiSelectionApi:Toggle(option, fireCallback)
+                    return choose(option, nil, fireCallback)
+                end
+
+                function multiSelectionApi:Clear(fireCallback)
+                    selectedSet = {}
+                    selectedOrder = {}
+                    refreshSelection()
+                    if fireCallback ~= false and type(control.Callback) == "function" then
+                        task.spawn(control.Callback, {}, nil, false)
+                    end
+                end
+
+                function multiSelectionApi:GetOptions()
+                    local copy = {}
+                    for index, option in ipairs(optionsList) do
+                        copy[index] = option
+                    end
+                    return copy
+                end
+
+                function multiSelectionApi:SetExpanded(state)
+                    setExpanded(state)
+                end
+
+                function multiSelectionApi:IsExpanded()
+                    return expanded
+                end
+
+                refreshSelection()
+                return multiSelectionApi
+            end
+
             -- Compact multi-group skill selector. This is a UI-only control:
             -- it stores selection state and reports it through the optional callback.
             function api:CreateSkillSelector(control)
@@ -3638,7 +4029,7 @@ function PhongUI:CreateWindow(options)
 end
 
 function PhongUI:GetVersion()
-    return "1.18-AuroraCrystal-SkillSelector"
+    return "1.19-AuroraCrystal-MultiSelection"
 end
 
 function PhongUI:GetThemes()
