@@ -11,13 +11,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-    OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {2, 1, 1, 1, 1, 2},
-    TabBatchDelay       = 10,
-    TabRevealStagger    = 10,
 })
 
 -- SERVICES
@@ -5811,6 +5804,313 @@ do
 
 end
 
+
+
+-- =====================================================
+-- TAB: ESP — port từ vxeze (Esp.lua): ESP Player / ESP Island / ESP Berry / ESP Fruit
+--   * Vẽ bằng Drawing API của executor; thiếu Drawing thì báo và bỏ qua.
+--   * Khác bản gốc: không gắn IntValue "Ignored" vào object của game, thay bằng bảng theo dõi riêng;
+--     một vòng RenderStepped cập nhật tất cả nhãn thay vì mỗi nhãn một vòng lặp spawn riêng;
+--     bật/tắt công tắc xoá sạch nhãn ngay.
+-- =====================================================
+do
+    local Workspace         = workspace
+    local CollectionService = game:GetService("CollectionService")
+
+    local ESP = { player = false, island = false, berry = false, fruit = false }
+    local hasDrawing = type(Drawing) == "table" or type(Drawing) == "userdata"
+    local warned = false
+    local function EspNotify(text)
+        pcall(function() Window:Notify({ Title = "PhongdzHub", Content = text, Duration = 4 }) end)
+    end
+
+    -- ---------- Tên trái ác quỷ từ MeshId (tbl16 của bản gốc) ----------
+    local FRUIT_MESH = {
+        ["rbxassetid://15100283484"] = "Light Fruit",   ["rbxassetid://15116730102"] = "Love Fruit",
+        ["rbxassetid://15100273645"] = "Dough Fruit",   ["rbxassetid://15116967784"] = "Spider Fruit",
+        ["rbxassetid://15112263502"] = "Shadow Fruit",  ["rbxassetid://15104782377"] = "Blade Fruit",
+        ["rbxassetid://15060012861"] = "Rocket Fruit",  ["rbxassetid://15106768588"] = "Leopard Fruit",
+        ["rbxassetid://15112469964"] = "Falcon Fruit",  ["rbxassetid://15708895165"] = "T-Rex Fruit",
+        ["rbxassetid://19001642259"] = "Dragon (East) Fruit", ["rbxassetid://86024571204851"] = "Gas Fruit",
+        ["rbxassetid://15100246632"] = "Phoenix Fruit", ["rbxassetid://14661873358"] = "Sound Fruit",
+        ["rbxassetid://15111584216"] = "Flame Fruit",   ["rbxassetid://15105281957"] = "Spring Fruit",
+        ["rbxassetid://15116740364"] = "Bomb Fruit",    ["rbxassetid://15104817760"] = "Rubber Fruit",
+        ["rbxassetid://15057683975"] = "Spin Fruit",    ["rbxassetid://15105350415"] = "Magma Fruit",
+        ["rbxassetid://15482881956"] = "Kitsune Fruit", ["rbxassetid://15100485671"] = "Barrier Fruit",
+        ["rbxassetid://18955022385"] = "Dragon (West) Fruit", ["rbxassetid://101378450824208"] = "Yeti Fruit",
+        ["rbxassetid://15116721173"] = "Pain Fruit",
+        ["https://assetdelivery.roblox.com/v1/asset/?id=10395893751"] = "Venom Fruit",
+        ["rbxassetid://11908375285"] = "Spirit Fruit",   ["rbxassetid://15100433167"] = "Ice Fruit",
+        ["rbxassetid://15100299740"] = "Gravity Fruit",  ["rbxassetid://15107005807"] = "Spike Fruit",
+        ["rbxassetid://15116696973"] = "Smoke Fruit",    ["rbxassetid://15112600534"] = "Diamond Fruit",
+        ["rbxassetid://15112333093"] = "Ghost Fruit",    ["rbxassetid://15057718441"] = "Quake Fruit",
+        ["rbxassetid://15111517529"] = "Sand Fruit",     ["rbxassetid://15100313696"] = "Buddha Fruit",
+        ["rbxassetid://15116747420"] = "Rumble Fruit",   ["rbxassetid://15100384816"] = "Blizzard Fruit",
+        ["rbxassetid://15111553409"] = "Dark Fruit",     ["rbxassetid://14661837634"] = "Mammoth Fruit",
+        ["rbxassetid://15100184583"] = "Control Fruit",
+    }
+    local FRUIT_COLOR = {
+        ["Leopard Fruit"] = Color3.fromRGB(255, 170, 0),   ["Dragon (East) Fruit"] = Color3.fromRGB(255, 0, 0),
+        ["Dragon (West) Fruit"] = Color3.fromRGB(255, 80, 80), ["Kitsune Fruit"] = Color3.fromRGB(200, 100, 255),
+        ["Spirit Fruit"] = Color3.fromRGB(120, 200, 255),  ["Venom Fruit"] = Color3.fromRGB(180, 60, 200),
+        ["Dough Fruit"] = Color3.fromRGB(255, 220, 180),   ["Light Fruit"] = Color3.fromRGB(255, 255, 150),
+    }
+    local WHITE = Color3.fromRGB(255, 255, 255)
+
+    local function GetFruitName(obj)
+        if obj.ClassName == "Tool" then return obj.Name end
+        local meshes = {}
+        for _, d in ipairs(obj:GetDescendants()) do
+            if d:IsA("MeshPart") then meshes[#meshes + 1] = d.MeshId end
+        end
+        local name = "Fruit"
+        for id, n in pairs(FRUIT_MESH) do
+            if table.find(meshes, id) then name = n end
+        end
+        if name == "Fruit" then
+            local fr = obj:FindFirstChild("Fruit")
+            if fr then
+                if fr:FindFirstChild("Retopo_Cube.001") then name = "Spirit Fruit"
+                elseif fr:FindFirstChild("Gravity cube.026") then
+                    name = fr:FindFirstChild("Gravity cube.001") and "Blizzard Fruit" or "Portal Fruit"
+                elseif fr:FindFirstChild("Cube.011") then name = "Rubber Fruit" end
+            end
+        end
+        return name
+    end
+
+    -- ---------- Bộ quản lý nhãn ----------
+    -- entries[kind][instance] = { text, square, getPos, label, color, alive }
+    local entries = { player = {}, island = {}, berry = {}, fruit = {} }
+
+    local function NewText(size, font)
+        local t = Drawing.new("Text")
+        t.Visible = false
+        t.Transparency = 1
+        t.Color = WHITE
+        t.Size = size or 20
+        t.Outline = true
+        t.OutlineColor = Color3.fromRGB(0, 0, 0)
+        t.Center = true
+        t.Font = font or 1
+        return t
+    end
+
+    local function Remove(kind, key)
+        local e = entries[kind][key]
+        if not e then return end
+        entries[kind][key] = nil
+        pcall(function() e.text:Remove() end)
+        if e.square then pcall(function() e.square:Remove() end) end
+    end
+
+    local function ClearKind(kind)
+        for key in pairs(entries[kind]) do Remove(kind, key) end
+    end
+
+    local function Add(kind, key, def)
+        if entries[kind][key] then return end
+        local e = { getPos = def.getPos, label = def.label, color = def.color or WHITE, valid = def.valid }
+        e.text = NewText(20, def.font)
+        e.text.Text = def.name
+        if def.box then
+            e.square = Drawing.new("Square")
+            e.square.Visible = false
+            e.square.Filled = true
+            e.square.Color = Color3.fromRGB(0, 0, 0)
+            e.square.Transparency = 0.4
+        end
+        entries[kind][key] = e
+    end
+
+    local function Render()
+        local cam = Workspace.CurrentCamera
+        if not cam then return end
+        for kind, set in pairs(entries) do
+            for key, e in pairs(set) do
+                local okv = true
+                if e.valid then
+                    local ok, res = pcall(e.valid)
+                    okv = ok and res
+                end
+                if not okv or not ESP[kind] then
+                    Remove(kind, key)
+                else
+                    local ok, pos = pcall(e.getPos)
+                    if ok and pos then
+                        local v, onScreen = cam:WorldToViewportPoint(pos)
+                        if onScreen then
+                            local okT, txt = pcall(e.label)
+                            e.text.Text = okT and txt or ""
+                            e.text.Color = e.color
+                            e.text.Position = Vector2.new(v.X, v.Y - 20)
+                            e.text.Visible = true
+                            if e.square then
+                                local b = e.text.TextBounds
+                                e.square.Position = Vector2.new(e.text.Position.X - b.X / 2 - 4, e.text.Position.Y - 2)
+                                e.square.Size = Vector2.new(b.X + 8, b.Y + 4)
+                                e.square.Visible = true
+                            end
+                        else
+                            e.text.Visible = false
+                            if e.square then e.square.Visible = false end
+                        end
+                    else
+                        Remove(kind, key)
+                    end
+                end
+            end
+        end
+    end
+
+    local function Dist(pos)
+        return math.round(lp:DistanceFromCharacter(pos))
+    end
+
+    -- ---------- Quét đối tượng cho từng loại ----------
+    local function ScanBerry()
+        for _, bush in ipairs(CollectionService:GetTagged("BerryBush")) do
+            if not entries.berry[bush] and bush.Parent then
+                local berryName
+                for _, v in next, bush:GetAttributes() do
+                    if v then berryName = v break end
+                end
+                if berryName then
+                    Add("berry", bush, {
+                        name = bush.Name,
+                        getPos = function() return bush.Parent.WorldPivot.Position end,
+                        label = function() return berryName .. " (" .. Dist(bush.Parent.WorldPivot.Position) .. ")" end,
+                        valid = function()
+                            if not bush.Parent then return false end
+                            for _, v in next, bush:GetAttributes() do if v then return true end end
+                            return false
+                        end,
+                    })
+                end
+            end
+        end
+    end
+
+    local function ScanIsland()
+        local origin = Workspace:FindFirstChild("_WorldOrigin")
+        local locs = origin and origin:FindFirstChild("Locations")
+        if not locs then return end
+        for _, loc in ipairs(locs:GetChildren()) do
+            if not entries.island[loc] and loc:GetAttribute("CFrame") then
+                Add("island", loc, {
+                    name = loc.Name,
+                    getPos = function() return loc:GetAttribute("CFrame").Position end,
+                    label = function() return loc.Name .. " (" .. Dist(loc:GetAttribute("CFrame").Position) .. ")" end,
+                    valid = function() return loc.Parent ~= nil end,
+                })
+            end
+        end
+    end
+
+    local function ScanFruit()
+        for _, obj in ipairs(Workspace:GetChildren()) do
+            if (obj:IsA("Tool") or obj:IsA("Model")) and string.find(obj.Name, "Fruit") then
+                local handle = obj:FindFirstChild("Handle")
+                if handle and not entries.fruit[obj] then
+                    local name = GetFruitName(obj)
+                    Add("fruit", obj, {
+                        name = name, font = 2, box = true, color = FRUIT_COLOR[name] or WHITE,
+                        getPos = function() return handle.Position end,
+                        label = function() return name .. " [" .. Dist(handle.Position) .. "m]" end,
+                        valid = function() return obj.Parent ~= nil and handle.Parent ~= nil end,
+                    })
+                end
+            end
+        end
+    end
+
+    local function ScanPlayer()
+        local chars = Workspace:FindFirstChild("Characters")
+        if not chars then return end
+        for _, ch in ipairs(chars:GetChildren()) do
+            if ch.Name ~= lp.Name and not entries.player[ch] then
+                Add("player", ch, {
+                    name = ch.Name,
+                    getPos = function() return ch.HumanoidRootPart.Position end,
+                    label = function()
+                        local hum = ch:FindFirstChildOfClass("Humanoid")
+                        local hp = hum and (math.floor(hum.Health) .. " / " .. math.floor(hum.MaxHealth)) or "?"
+                        return ch.Name .. " (" .. Dist(ch.HumanoidRootPart.Position) .. ")\n" .. hp
+                    end,
+                    valid = function()
+                        return ch.Parent ~= nil and ch:FindFirstChild("HumanoidRootPart") ~= nil
+                            and ch:FindFirstChildOfClass("Humanoid") ~= nil
+                    end,
+                })
+            end
+        end
+    end
+
+    local SCANNERS = { player = ScanPlayer, island = ScanIsland, berry = ScanBerry, fruit = ScanFruit }
+
+    -- ---------- Vòng chạy ----------
+    local renderConn, scanRunning = nil, false
+
+    local function AnyOn()
+        return ESP.player or ESP.island or ESP.berry or ESP.fruit
+    end
+
+    local function EnsureRunning()
+        if not AnyOn() or not hasDrawing then return end
+        if not renderConn then
+            renderConn = RunService.RenderStepped:Connect(function()
+                local ok, err = pcall(Render)
+                if not ok and not warned then warned = true EspNotify("ESP lỗi: " .. tostring(err)) end
+            end)
+        end
+        if not scanRunning then
+            scanRunning = true
+            task.spawn(function()
+                while AnyOn() and not Window.Destroyed do
+                    for kind, scan in pairs(SCANNERS) do
+                        if ESP[kind] then pcall(scan) end
+                    end
+                    task.wait(0.2)
+                end
+                scanRunning = false
+                if Window.Destroyed then
+                    for kind in pairs(entries) do ClearKind(kind) end
+                end
+                if not AnyOn() and renderConn then
+                    renderConn:Disconnect()
+                    renderConn = nil
+                end
+            end)
+        end
+    end
+
+    local function SetEsp(kind, on)
+        if on and not hasDrawing then
+            if not warned then warned = true EspNotify("Executor không có Drawing API, ESP không hoạt động.") end
+            return
+        end
+        ESP[kind] = on == true
+        if not ESP[kind] then ClearKind(kind) end
+        EnsureRunning()
+    end
+
+    if type(Window.Destroyed) ~= "boolean" then
+        pcall(function()
+            Window.Destroyed:Connect(function()
+                for kind in pairs(entries) do ClearKind(kind) end
+                if renderConn then renderConn:Disconnect() renderConn = nil end
+            end)
+        end)
+    end
+
+    -- ---------- UI ----------
+    local ESPTab = Window:CreateTab("ESP")
+    local EspSection = ESPTab:CreateSection("ESP")
+    EspSection:CreateToggle({ Name = "ESP Player", Default = false, Callback = function(on) SetEsp("player", on) end })
+    EspSection:CreateToggle({ Name = "ESP Island", Default = false, Callback = function(on) SetEsp("island", on) end })
+    EspSection:CreateToggle({ Name = "ESP Berry",  Default = false, Callback = function(on) SetEsp("berry", on) end })
+    EspSection:CreateToggle({ Name = "ESP Fruit",  Default = false, Callback = function(on) SetEsp("fruit", on) end })
+end
 
 
 
