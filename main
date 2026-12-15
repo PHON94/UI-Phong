@@ -1835,16 +1835,6 @@ local SelectedFarm = FarmSection:CreateSelectionBox({
 })
 
 -- BNN-style weapon category selector (Melee / Sword / Blox Fruit).
-local WeaponSection = SettingFarmTab:CreateSection("Farm Weapon")
-local SelectedWeaponLabel = WeaponSection:CreateLabel({
-    Name = "Choose which weapon category the farm should equip.",
-})
-SelectedWeapon = WeaponSection:CreateSelectionBox({
-    Name = "Select Weapon",
-    Options = { "Melee", "Sword", "Blox Fruit" },
-    Placeholder = "Choose weapon category",
-    Height = 90,
-})
 
 -- =====================================================
 -- AUTO CLICK — port từ bnn line 6540-6554, khớp Attack_extract.lua
@@ -1857,86 +1847,9 @@ SelectedWeapon = WeaponSection:CreateSelectionBox({
 local autoClickRunning = false
 local autoClickThread  = nil
 
-local AutoClickSection = SettingFarmTab:CreateSection("Auto Click M1")
-
-local AutoClickLabel = AutoClickSection:CreateLabel({
-    Name = "Click M1: ⚫ OFF",
-})
-
-AutoClickSection:CreateToggle({
-    Name     = "Auto Click M1",
-    Default  = false,
-    Callback = function(enabled)
-        autoClickRunning = enabled == true
-
-        if autoClickThread then
-            pcall(task.cancel, autoClickThread)
-            autoClickThread = nil
-        end
-
-        if autoClickRunning then
-            autoClickThread = task.spawn(function()
-                while autoClickRunning do
-                    task.wait() -- giống bnn: mỗi frame, không delay thêm
-                    pcall(function()
-                        local range = getgenv().AutoClickRange or 80
-
-                        -- Chưa cầm gì thì equip vũ khí đã chọn (đã cầm tay gì thì giữ nguyên)
-                        local char = lp.Character
-                        if char and not char:FindFirstChildOfClass("Tool") then
-                            EquipSelectedWeapon()
-                        end
-
-                        if GetHeldFruit() then
-                            local hits = AttackAOE(range)
-                            if not hits then return end
-                            UseFruitM1(hits[1][1])
-                        else
-                            AttackFunctionSuper(range)
-                        end
-                    end)
-                end
-            end)
-
-            AutoClickLabel:Set("Click M1: 🟢 ON | AOE " .. (getgenv().AutoClickRange or 80) .. " studs")
-            Window:Notify({ Title = "PhongdzHub", Content = "Auto Click M1 ON 👊", Duration = 2 })
-        else
-            AutoClickLabel:Set("Click M1: ⚫ OFF")
-            Window:Notify({ Title = "PhongdzHub", Content = "Auto Click M1 OFF", Duration = 2 })
-        end
-    end,
-})
-
-AutoClickSection:CreateSlider({
-    Name     = "AOE Range (studs)",
-    Min      = 10,
-    Max      = 80,
-    Default  = 80,
-    Callback = function(v)
-        getgenv().AutoClickRange = v
-        AutoClickLabel:Set(
-            autoClickRunning
-            and ("Click M1: 🟢 ON | AOE " .. v .. " studs")
-            or  ("Click M1: ⚫ OFF | AOE " .. v .. " studs")
-        )
-    end,
-})
+local AutoClickLabel -- tạo ở section "Setting Farm" phía dưới (giữ thứ tự banana)
 
 -- Settings["Attack No Animation "] của bnn: áp dụng cho đòn đánh trong farm (ClickM1 → AttackFunction)
-local AttackSection = SettingFarmTab:CreateSection("Attack")
-
-AttackSection:CreateToggle({
-    Name     = "Attack No Animation",
-    Default  = true,
-    Callback = function(enabled)
-        AttackNoAnimation = enabled == true
-        Window:Notify({
-            Title   = "PhongdzHub",
-            Content = AttackNoAnimation and "Attack No Animation ON" or "Attack No Animation OFF (đánh có animation)",
-            Duration = 2,
-        })
-    end,
-})
 
 -- =====================================================
 -- BRING MOB — gom quái về 1 điểm (port từ bnn line 6407-6490 + file Bring_Mob_extract.lua)
@@ -2134,34 +2047,6 @@ game:GetService("RunService").RenderStepped:Connect(function()
     end
 end)
 
-local BringSection = SettingFarmTab:CreateSection("Bring Mob")
-
-BringSection:CreateToggle({
-    Name     = "Bring Mob",
-    Default  = false,
-    Callback = function(enabled)
-        BringMobEnabled = enabled == true
-        if not BringMobEnabled then
-            BringState.mob, BringState.point = nil, nil
-            pcall(DeleteIgnoredMob)
-        end
-        Window:Notify({
-            Title   = "PhongdzHub",
-            Content = BringMobEnabled and "Bring Mob ON" or "Bring Mob OFF",
-            Duration = 2,
-        })
-    end,
-})
-
-BringSection:CreateSlider({
-    Name     = "Bring Mob Count",
-    Min      = 2,
-    Max      = 6,
-    Default  = 2,
-    Callback = function(v)
-        BringMobCount = math.max(2, math.floor(v))
-    end,
-})
 
 -- =====================================================
 -- NOCLIP LOOP — đọc getgenv().noclip, tắt CanCollide nhân vật
@@ -2439,7 +2324,7 @@ end
 -- toTarget (19933-20288)
 -- precise = true  → chỉ snap khi cách < 8 studs, xa hơn thì bay từng bước
 -- precise = false → snap luôn nếu cách < 50 studs, xa hơn thì bay từng bước
-local function BnnToTarget(P, precise)
+local function BnnToTarget(P, precise, instant)
     if typeof(P) ~= "CFrame" then return end
     local char = lp.Character
     local hrp  = char and char:FindFirstChild("HumanoidRootPart")
@@ -2487,6 +2372,14 @@ local function BnnToTarget(P, precise)
         elseif SF.lowHP then
             P = P * CFrame.new(0, tonumber(SF.distY) or 800, 0)
         end
+    end
+
+    -- instant = true (né skill Sea Event): dịch chuyển thẳng tới đích, không bay từng bước (bay chậm thì dính skill)
+    if instant then
+        CancelFlightOnly()
+        MarkTeleporting()
+        hrp.CFrame = P
+        return
     end
 
     -- Gần đích thì snap thẳng (file gốc: ngưỡng 50, hoặc 8 khi precise)
@@ -2562,10 +2455,116 @@ do
         return best
     end
 
-    -- ---------- Buff tự bật ----------
-    local BuffSection = SettingFarmTab:CreateSection("Auto Turn On")
+    -- =====================================================
+    -- SETTING FARM — một section duy nhất, xếp đúng thứ tự tab "Setting Farm" của banana (DevxBananaCat line 6498-6790):
+    --   Select Weapon → Attack No Animation → [Kill Aura Only Raid/Volcano, Time Delay Kill: hub chưa có] → Auto Click →
+    --   Kill Aura With DragonStorm → Buso → Observation → V4 → V3 → Auto Dodge Skill Mobs → Teleport Y if low health →
+    --   % Health Player → Distance Teleport Y → Tween Safe if have Items → [Time Hop Server: nằm ở tab Status] →
+    --   [Use Portal Teleport: chưa có] → Bring Mob Count → Bring Mob → [Reset Teleport: chưa có] → Speed Tween
+    -- Dòng nào ngoặc [] là mục banana có mà hub không có. Mục chỉ có ở hub (nhãn, AOE Range) đứng liền sau mục liên quan.
+    -- =====================================================
+    local SFSection = SettingFarmTab:CreateSection("Setting Farm")
 
-    BuffSection:CreateToggle({
+    SelectedWeapon = SFSection:CreateSelectionBox({
+        Name = "Select Weapon",
+        Options = { "Melee", "Sword", "Blox Fruit" },
+        Placeholder = "Choose weapon category",
+        Height = 90,
+    })
+
+    local SelectedWeaponLabel = SFSection:CreateLabel({
+        Name = "Choose which weapon category the farm should equip.",
+    })
+
+    SFSection:CreateToggle({
+        Name     = "Attack No Animation",
+        Default  = true,
+        Callback = function(enabled)
+            AttackNoAnimation = enabled == true
+            Window:Notify({
+                Title   = "PhongdzHub",
+                Content = AttackNoAnimation and "Attack No Animation ON" or "Attack No Animation OFF (đánh có animation)",
+                Duration = 2,
+            })
+        end,
+    })
+
+    SFSection:CreateToggle({
+        Name     = "Auto Click M1",
+        Default  = false,
+        Callback = function(enabled)
+            autoClickRunning = enabled == true
+
+            if autoClickThread then
+                pcall(task.cancel, autoClickThread)
+                autoClickThread = nil
+            end
+
+            if autoClickRunning then
+                autoClickThread = task.spawn(function()
+                    while autoClickRunning do
+                        task.wait() -- giống bnn: mỗi frame, không delay thêm
+                        pcall(function()
+                            local range = getgenv().AutoClickRange or 80
+
+                            -- Chưa cầm gì thì equip vũ khí đã chọn (đã cầm tay gì thì giữ nguyên)
+                            local char = lp.Character
+                            if char and not char:FindFirstChildOfClass("Tool") then
+                                EquipSelectedWeapon()
+                            end
+
+                            if GetHeldFruit() then
+                                local hits = AttackAOE(range)
+                                if not hits then return end
+                                UseFruitM1(hits[1][1])
+                            else
+                                AttackFunctionSuper(range)
+                            end
+                        end)
+                    end
+                end)
+
+                AutoClickLabel:Set("Click M1: 🟢 ON | AOE " .. (getgenv().AutoClickRange or 80) .. " studs")
+                Window:Notify({ Title = "PhongdzHub", Content = "Auto Click M1 ON 👊", Duration = 2 })
+            else
+                AutoClickLabel:Set("Click M1: ⚫ OFF")
+                Window:Notify({ Title = "PhongdzHub", Content = "Auto Click M1 OFF", Duration = 2 })
+            end
+        end,
+    })
+    AutoClickLabel = SFSection:CreateLabel({
+        Name = "Click M1: ⚫ OFF",
+    })
+
+    SFSection:CreateSlider({
+        Name     = "AOE Range (studs)",
+        Min      = 10,
+        Max      = 80,
+        Default  = 80,
+        Callback = function(v)
+            getgenv().AutoClickRange = v
+            AutoClickLabel:Set(
+                autoClickRunning
+                and ("Click M1: 🟢 ON | AOE " .. v .. " studs")
+                or  ("Click M1: ⚫ OFF | AOE " .. v .. " studs")
+            )
+        end,
+    })
+
+    SFSection:CreateToggle({
+        Name = "Kill Aura With DragonStorm", Default = false,
+        Callback = function(on)
+            Run("dragonAura", on, 0.05, function()
+                local spam = getgenv().PhongSpamDragonstorm
+                if not spam or not (lp.Character and lp.Character:FindFirstChild("Dragonstorm")) then return end
+                local mob = NearestEnemy(150)
+                local part = mob and (mob.PrimaryPart or mob:FindFirstChild("HumanoidRootPart"))
+                if part then spam(part) end
+            end)
+        end,
+    })
+
+    SFSection:CreateToggle({
         Name = "Auto Turn On Buso", Default = true,
         Callback = function(on)
             Run("buso", on, 1, function()
@@ -2583,7 +2582,7 @@ do
         end,
     })
 
-    BuffSection:CreateToggle({
+    SFSection:CreateToggle({
         Name = "Auto Turn On Observation", Default = false,
         Callback = function(on)
             Run("observation", on, 1, function()
@@ -2598,7 +2597,7 @@ do
         end,
     })
 
-    BuffSection:CreateToggle({
+    SFSection:CreateToggle({
         Name = "Auto Turn On V4", Default = false,
         Callback = function(on)
             Run("v4", on, 1, function()
@@ -2614,7 +2613,7 @@ do
         end,
     })
 
-    BuffSection:CreateToggle({
+    SFSection:CreateToggle({
         Name = "Auto Turn On V3", Default = false,
         Callback = function(on)
             Run("v3", on, 1, function()
@@ -2624,29 +2623,10 @@ do
         end,
     })
 
-    -- ---------- Kill Aura With DragonStorm ----------
-    local AuraSection = SettingFarmTab:CreateSection("Kill Aura")
-
-    AuraSection:CreateToggle({
-        Name = "Kill Aura With DragonStorm", Default = false,
-        Callback = function(on)
-            Run("dragonAura", on, 0.05, function()
-                local spam = getgenv().PhongSpamDragonstorm
-                if not spam or not (lp.Character and lp.Character:FindFirstChild("Dragonstorm")) then return end
-                local mob = NearestEnemy(150)
-                local part = mob and (mob.PrimaryPart or mob:FindFirstChild("HumanoidRootPart"))
-                if part then spam(part) end
-            end)
-        end,
-    })
-
-    -- ---------- An toàn ----------
-    local SafeSection = SettingFarmTab:CreateSection("Safety")
-
     -- Né skill quái (banana line 6666-6694): quái trong tầm 250 studs tạo BodyGyro / BodyPosition /
     -- KiBlastFireShort thì bật ReadyToDodge tới khi vật đó biến mất (tối đa 14s) → BnnToTarget cộng 200 studs Y
     local dodgeConn
-    SafeSection:CreateToggle({
+    SFSection:CreateToggle({
         Name = "Auto Dodge Skill Mobs", Default = false,
         Callback = function(on)
             SF.dodge = on == true
@@ -2673,24 +2653,24 @@ do
         end,
     })
 
-    SafeSection:CreateToggle({
+    SFSection:CreateToggle({
         Name = "Teleport Y if low health", Default = false,
         Callback = function(on) SF.teleportY = on == true if not SF.teleportY then SF.lowHP = false end end,
     })
 
-    SafeSection:CreateSlider({
+    SFSection:CreateSlider({
         Name = "% Health Player", Min = 0, Max = 100, Default = 40,
         Callback = function(v) SF.hpPct = v end,
     })
 
-    SafeSection:CreateSlider({
+    SFSection:CreateSlider({
         Name = "Distance Teleport Y", Min = 0, Max = 10000, Default = 800,
         Callback = function(v) SF.distY = v end,
     })
 
     -- Tween Safe if have Items (banana line 6719-6746): cầm Fist of Darkness / God's Chalice thì bay về chỗ an toàn,
     -- trừ khi đang đánh Darkbeard hoặc đang summon Darkbeard bằng Fist (đọc cờ Stack Farm qua getgenv().PhongST)
-    SafeSection:CreateToggle({
+    SFSection:CreateToggle({
         Name = "Tween Safe if have Items", Default = false,
         Callback = function(on)
             Run("tweenSafe", on, 0.25, function()
@@ -2712,14 +2692,38 @@ do
         end,
     })
 
-    -- ---------- Tốc độ bay ----------
-    local TweenSection = SettingFarmTab:CreateSection("Speed Tween")
+    SFSection:CreateSlider({
+        Name     = "Bring Mob Count",
+        Min      = 2,
+        Max      = 6,
+        Default  = 2,
+        Callback = function(v)
+            BringMobCount = math.max(2, math.floor(v))
+        end,
+    })
 
-    TweenSection:CreateSlider({
+    SFSection:CreateToggle({
+        Name     = "Bring Mob",
+        Default  = false,
+        Callback = function(enabled)
+            BringMobEnabled = enabled == true
+            if not BringMobEnabled then
+                BringState.mob, BringState.point = nil, nil
+                pcall(DeleteIgnoredMob)
+            end
+            Window:Notify({
+                Title   = "PhongdzHub",
+                Content = BringMobEnabled and "Bring Mob ON" or "Bring Mob OFF",
+                Duration = 2,
+            })
+        end,
+    })
+
+    SFSection:CreateSlider({
         Name = "Speed Tween", Min = 50, Max = 1000, Default = getgenv().TweenSpeed or 190,
         Callback = function(v) getgenv().TweenSpeed = math.max(50, v) end,
     })
-    TweenSection:CreateLabel({
+    SFSection:CreateLabel({
         Name = "Banana khuyên 350 (mặc định hub là 190). Cao hơn thì nhanh hơn nhưng dễ bị server kéo lại.",
     })
 end
@@ -5044,11 +5048,13 @@ do
     end
 
     -- ---------- Bay (BnnToTarget + dodge) ----------
-    local dodge = { ready = false, beastY = 0 } -- ready = ReadyToDodge của banana; beastY = PosDodgeskill
+    -- n = số đợt né Terrorshark đang chạy (ReadyToDodge của banana); beastY = PosDodgeskill
+    local dodge = { n = 0, beastY = 0 }
     local function Fly(cf)
         if typeof(cf) ~= "CFrame" then return end
-        if dodge.ready then cf = cf * CFrame.new(0, 200, 0) end
-        BnnToTarget(cf)
+        if dodge.n > 0 then cf = cf * CFrame.new(0, 200, 0) end
+        -- đang né thì teleport thẳng (banana cũng dịch chuyển tức thì khi né), bay tween quá chậm nên vẫn dính skill
+        BnnToTarget(cf, nil, dodge.n > 0 or dodge.beastY > 0)
     end
 
     -- ---------- Thuyền ----------
@@ -5673,38 +5679,58 @@ do
 
     -- ---------- Né skill ----------
     -- Terrorshark (12000-12020): SharkSplash / ChargeUp xuất hiện trong 20 studs của cá thì bay lên 200 studs
-    local origin = Workspace:FindFirstChild("_WorldOrigin")
-    if origin then
-        origin.ChildAdded:Connect(function(part)
-            if not (SE.auto and SE.dodgeShark and env.PathTerrorshark) then return end
+    -- Bản cũ chỉ nối sự kiện 1 lần lúc load, _WorldOrigin chưa có là hỏng luôn → giờ chờ tới khi có.
+    -- Dùng bộ đếm dodge.n thay cho cờ bool để nhiều đợt skill chồng nhau không tắt né sớm.
+    dodge.hookShark = function(wo)
+        wo.ChildAdded:Connect(function(part)
+            if not (SE.auto and SE.dodgeShark) then return end
+            if not part:IsA("BasePart") or (part.Name ~= "SharkSplash" and part.Name ~= "ChargeUp") then return end
             local ts = env.PathTerrorshark
             local tHrp = ts and ts.Parent and ts:FindFirstChild("HumanoidRootPart")
-            if part:IsA("Part") and (part.Name == "SharkSplash" or part.Name == "ChargeUp") and tHrp
-                and (tHrp.Position - part.Position).Magnitude < 20 then
-                dodge.ready = true
+            if not tHrp or (tHrp.Position - part.Position).Magnitude >= 20 then return end
+            dodge.n = dodge.n + 1
+            pcall(function()
                 local t0 = tick()
-                repeat task.wait(0.2) until not part or not part.Parent or tick() - t0 > 14
+                repeat task.wait(0.2) until not part or not part.Parent or tick() - t0 > 14 or not SE.auto
                 if tick() - t0 < 1 then task.wait(2.5) end
-                dodge.ready = false
-            end
+            end)
+            dodge.n = math.max(dodge.n - 1, 0)
         end)
     end
+    task.spawn(function()
+        local wo = Workspace:FindFirstChild("_WorldOrigin") or Workspace:WaitForChild("_WorldOrigin", 60)
+        if wo then dodge.hookShark(wo) end
+    end)
 
     -- Seabeast (12008-12067): animation Kamehameha / waterbeam thì nâng thêm 600 studs
+    -- Bản cũ tìm Humanoid bằng FindFirstChildWhichIsA("Humanoid"), nhưng SeaBeast không có Humanoid đúng class
+    -- (nên mới rơi vào nhánh else của SeaEventStep) → không bao giờ nối được animation. Banana dùng beast.Humanoid theo tên.
     local animConn = nil
     local function WatchBeastAnimations(beast)
-        local hum = beast:FindFirstChildWhichIsA("Humanoid")
-        if not hum then return end
-        animConn = hum.AnimationPlayed:Connect(function(track)
-            local id = tostring(track.Animation.AnimationId)
-            if not table.find(DODGE_ANIMS, id) then return end
-            dodge.beastY = 0
-            task.wait(id == "rbxassetid://8708222556" and 0.7 or 1.9)
-            local t0 = tick()
-            dodge.beastY = 600
-            repeat task.wait() until not track.IsPlaying or tick() - t0 >= 10
-            dodge.beastY = 0
-        end)
+        local cands = {
+            beast:FindFirstChild("Humanoid"),
+            beast:FindFirstChildWhichIsA("Humanoid"),
+            beast:FindFirstChildWhichIsA("AnimationController"),
+            beast:FindFirstChildWhichIsA("Animator", true),
+        }
+        if animConn then animConn:Disconnect() animConn = nil end
+        for _, ctl in ipairs(cands) do
+            local ok, conn = pcall(function()
+                return ctl.AnimationPlayed:Connect(function(track)
+                    local num = track.Animation and string.match(tostring(track.Animation.AnimationId), "%d+")
+                    local id = num and ("rbxassetid://" .. num)
+                    if not id or not table.find(DODGE_ANIMS, id) then return end
+                    dodge.beastY = 0
+                    task.wait(id == "rbxassetid://8708222556" and 0.7 or 1.9)
+                    local t0 = tick()
+                    dodge.beastY = 600
+                    repeat task.wait() until not track.IsPlaying or tick() - t0 >= 10 or not SE.dodgeBeast
+                    dodge.beastY = 0
+                end)
+            end)
+            if ok and conn then animConn = conn return end
+        end
+        WarnOnce("BeastNoAnim", "Auto Dodge Seabeast: không tìm thấy Humanoid/Animator của Seabeast để theo dõi skill.")
     end
     local beastDodgeRunning = false
     local function BeastDodgeLoop()
@@ -5720,6 +5746,7 @@ do
                         repeat task.wait(0.1)
                         until not beast or not beast.Parent or env.PathSeaBeast ~= beast or not SE.dodgeBeast
                         if animConn then animConn:Disconnect() animConn = nil end
+                        dodge.beastY = 0
                     end
                 end)
             end
@@ -5921,6 +5948,7 @@ do
                 autoRunning = false
             end)
         else
+            dodge.n, dodge.beastY = 0, 0
             StopBoatTween()
             pcall(CancelFlight)
         end
