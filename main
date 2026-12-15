@@ -11,13 +11,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-    OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {2, 1, 1, 2, 1, 2},
-    TabBatchDelay       = 10,
-    TabRevealStagger    = 10,
 })
 
 -- SERVICES
@@ -37,6 +30,7 @@ local LocalPlayerTab = Window:CreateTab("Local Player")
 local SettingFarmTab = Window:CreateTab("Setting Farm")
 local SkillTab       = Window:CreateTab("Hold and Select Skill")
 local FarmingTab     = Window:CreateTab("Farming")
+StackFarmTab = Window:CreateTab("Stack Farm") -- biến global: hub sát giới hạn 200 biến local
 local SeaEventTab     = Window:CreateTab("Sea Event")
 local V4Tab          = Window:CreateTab("V4")
 
@@ -6117,6 +6111,794 @@ do
     EspSection:CreateToggle({ Name = "ESP Island", Default = false, Callback = function(on) SetEsp("island", on) end })
     EspSection:CreateToggle({ Name = "ESP Berry",  Default = false, Callback = function(on) SetEsp("berry", on) end })
     EspSection:CreateToggle({ Name = "ESP Fruit",  Default = false, Callback = function(on) SetEsp("fruit", on) end })
+end
+
+
+-- =====================================================
+-- TAB: STACK FARM — port từ Banana Cat (DevxBananaCat), tab "Stack Farming" (7751-7990) + vòng chạy chính (8386-8946)
+--   7 section / 20 công tắc: Auto World, Devil Fruit, Event Game, Boss Rip Indra, Soul Reaper, Dough King, Darkbeard.
+--   Cách chạy giống banana: mỗi tick xét các việc theo thứ tự ưu tiên, việc nào "nhận" được thì làm và các việc sau nhường.
+--   Banana đặt StackFarm=false để farm chính nhường; ở hub thì tạm huỷ luồng Farm Level / Farm Bones,
+--   hết việc ~0.6s thì chạy lại đúng chế độ đang chọn.
+-- Khác bản gốc:
+--   * Bay bằng BnnToTarget của hub; vũ khí theo tab Setting Farm; đánh bằng ClickM1/SizePart/BringMob của hub.
+--   * "Hop Find Darkbeard / Dough King": banana hỏi dịch vụ riêng (SpecialHop, cần Key) để biết server nào có boss.
+--     Hub không có dịch vụ đó nên đổi server ngẫu nhiên (__ServerBrowser) tới khi gặp boss. Chỉ đổi khi
+--     không thể tự summon (thiếu vật phẩm) để khỏi bỏ server khi đang summon.
+--   * Đánh dấu "Ignored" bằng bảng riêng, không gắn IntValue vào object của game.
+--   * Danh sách mob Dough King (banana dùng biến P và y không thấy khai báo trong file): cocoa = Cocoa Warrior,
+--     Chocolate Bar Battler (nguồn Conjured Cocoa, dòng 2213); cake = Baking Staff, Head Baker, Cake Guard, Cookie Crafter (dòng 6944).
+--   * Chưa lưu cài đặt.
+-- =====================================================
+do
+    local Workspace         = workspace
+    local CollectionService = game:GetService("CollectionService")
+
+    local SEA = { [1] = { 2753915549, 85211729168715 }, [2] = { 4442272183, 79091703265657 }, [3] = { 7449423635, 100117331123089 } }
+    local COCOA_MOBS = { "Cocoa Warrior", "Chocolate Bar Battler" }
+    local CAKE_MOBS  = { "Baking Staff", "Head Baker", "Cake Guard", "Cookie Crafter" }
+    local ELITE_NAMES = { "Deandre", "Urban", "Diablo" }
+    local INDRA_ISLAND_CF = CFrame.new(-1926.78772, 12.1678171, 1739.80884, 0.956294656, 0, -0.292404652, 0, 1, 0, 0.292404652, 0, 0.956294656)
+    local BOAT_CASTLE_SPOT = CFrame.new(-5500, 314, -2855)
+    local HAUNTED_SPOT = CFrame.new(-9513.466796875, 142.09776306152344, 5528.83740234375)
+    local ELITE_SAFE_SPOT = CFrame.new(-12463.8740234375, 374.9144592285156, -7523.77392578125)
+
+    local ST = {
+        newWorld = false, thirdWorld = false, chest = false, fruit = false, fruitHop = false,
+        factory = false, pirateRaid = false, elite = false, eliteHop = false,
+        touchPad = false, summonIndra = false, attackIndra = false,
+        attackReaper = false, summonReaper = false,
+        attackDough = false, summonDough = false, hopDough = false,
+        attackDark = false, summonDark = false, hopDark = false,
+    }
+    local function AnyOn() for _, v in pairs(ST) do if v then return true end end return false end
+
+    local function InSea(n) return table.find(SEA[n], game.PlaceId) ~= nil end
+    local function Hrp() local c = lp.Character return c and c:FindFirstChild("HumanoidRootPart") end
+    local function Alive()
+        local c = lp.Character
+        local h = c and c:FindFirstChildOfClass("Humanoid")
+        return h ~= nil and h.Health > 0 and Hrp() ~= nil
+    end
+    local function Notify(text) pcall(function() Window:Notify({ Title = "PhongdzHub", Content = text, Duration = 4 }) end) end
+    local function Offset()
+        return (SelectedWeapon and SelectedWeapon:Get() == "Blox Fruit") and CFrame.new(-7, 20, 0) or CFrame.new(7, 20, 0)
+    end
+
+    local function MobAlive(m)
+        return m ~= nil and m.Parent ~= nil and m:FindFirstChild("HumanoidRootPart") ~= nil
+            and m:FindFirstChildWhichIsA("Humanoid") ~= nil and m:FindFirstChildWhichIsA("Humanoid").Health > 0
+    end
+    local function NameMatch(q, name)
+        if type(q) == "table" then return table.find(q, name) ~= nil end
+        return q == name
+    end
+    -- CheckNameBoss: ReplicatedStorage (boss sắp/đã spawn) rồi tới Workspace.Enemies
+    local function CheckBoss(q)
+        for _, o in ipairs(game:GetService("ReplicatedStorage"):GetChildren()) do
+            if NameMatch(q, o.Name) and MobAlive(o) then return o end
+        end
+        local en = Workspace:FindFirstChild("Enemies")
+        if en then
+            for _, o in ipairs(en:GetChildren()) do
+                if NameMatch(q, o.Name) and MobAlive(o) then return o end
+            end
+        end
+    end
+    -- DetectMob: mob gần nhất trong Workspace.Enemies
+    local function DetectMob(q)
+        local en, hrp = Workspace:FindFirstChild("Enemies"), Hrp()
+        if not en or not hrp then return nil end
+        local best, bd = nil, math.huge
+        for _, o in ipairs(en:GetChildren()) do
+            if NameMatch(q, o.Name) and MobAlive(o) then
+                local d = (o.HumanoidRootPart.Position - hrp.Position).Magnitude
+                if d < bd then best, bd = o, d end
+            end
+        end
+        return best
+    end
+    local function HasItem(name)
+        return (lp.Character and lp.Character:FindFirstChild(name)) ~= nil or lp.Backpack:FindFirstChild(name) ~= nil
+    end
+    local function EquipByName(name)
+        local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
+        local tool = lp.Backpack:FindFirstChild(name)
+        if hum and tool and not hum.Sit then pcall(function() hum:EquipTool(tool) end) end
+    end
+
+    local invCache, invAt = nil, 0
+    local function CountItem(name, n)
+        if not invCache or tick() - invAt > 2 then
+            local ok, r = pcall(function() return CommF:InvokeServer("getInventory") end)
+            if ok and type(r) == "table" then invCache, invAt = r, tick() end
+        end
+        for _, it in ipairs(invCache or {}) do
+            if it.Name == name and it.Count and it.Count >= n then return true end
+        end
+        return false
+    end
+
+    -- Đánh một mục tiêu tới khi chết hoặc công tắc tắt
+    local function Fight(mob, on, bring, offset)
+        local o = offset or Offset()
+        repeat
+            task.wait()
+            if not Alive() then return end
+            SizePart(mob)
+            if bring then BringMob(mob) end
+            EquipSelectedWeapon()
+            ClickM1(mob)
+            local r = mob:FindFirstChild("HumanoidRootPart")
+            if r then BnnToTarget(r.CFrame * o) end
+        until not MobAlive(mob) or not on() or Window.Destroyed
+    end
+
+    -- Tìm mob trong danh sách, không thấy thì bay lên spawn point của từng loại (xoay vòng)
+    local triedSpawn = {}
+    local function SpawnPartFor(name)
+        for _, p in ipairs(GetSpawnParts()) do
+            if p:IsA("BasePart") and (CleanMobName(p.Name) == name or p:GetAttribute("DisplayName") == name) then return p end
+        end
+    end
+    local function FindOrTravel(list, on)
+        local mob = DetectMob(list)
+        if mob then return mob, false end
+        local name
+        for _, n in ipairs(list) do if not triedSpawn[n] then name = n break end end
+        if not name then triedSpawn = {} return nil, false end
+        triedSpawn[name] = true
+        local part = SpawnPartFor(name)
+        if not part then return nil, false end
+        local t0 = tick()
+        repeat
+            task.wait()
+            local hrp = Hrp()
+            if not hrp then return nil, true end
+            BnnToTarget(part.CFrame * CFrame.new(0, 60, 0))
+        until (part.Position - Hrp().Position).Magnitude <= 100 or DetectMob(list) or not on() or not Alive()
+            or Window.Destroyed or tick() - t0 > 60
+        task.wait(1)
+        return nil, true
+    end
+
+    -- Đổi server (banana: HopServer / SpecialHop)
+    local lastHop, triedJobs = 0, {}
+    local function HopOnce()
+        if tick() - lastHop < 8 then return end
+        lastHop = tick()
+        local browser = game:GetService("ReplicatedStorage"):FindFirstChild("__ServerBrowser")
+        if not browser then return end
+        for page = 1, 100 do
+            local ok, list = pcall(browser.InvokeServer, browser, page)
+            if ok and type(list) == "table" then
+                for id in pairs(list) do
+                    if id ~= game.JobId and not triedJobs[id] then
+                        triedJobs[id] = true
+                        pcall(browser.InvokeServer, browser, "teleport", id)
+                        return
+                    end
+                end
+            end
+        end
+    end
+
+    local Task = {}
+
+    -- ---------- Auto New World (8398-8444): Sea 1, level >= 700 ----------
+    function Task.NewWorld()
+        if not ST.newWorld or not InSea(1) or lp.Data.Level.Value < 700 then return false end
+        if CommF:InvokeServer("DressrosaQuestProgress", "Dressrosa") ~= 0 then
+            local door = Workspace.Map.Ice.Door
+            if door.CanCollide then
+                if not HasItem("Key") then
+                    local keySpot = CFrame.new(4852.2895507813, 5.651451587677, 718.53070068359)
+                    if (keySpot.Position - Hrp().Position).Magnitude < 5 then
+                        CommF:InvokeServer("DressrosaQuestProgress", "Detective")
+                        EquipByName("Key")
+                    else
+                        BnnToTarget(keySpot)
+                    end
+                else
+                    EquipByName("Key")
+                    if lp.Character:FindFirstChild("Key") then BnnToTarget(door.CFrame) end
+                end
+            else
+                local admiral = CheckBoss("Ice Admiral")
+                if admiral then Fight(admiral, function() return ST.newWorld end, false) end
+            end
+        else
+            CommF:InvokeServer("TravelDressrosa")
+        end
+        return true
+    end
+
+    -- ---------- Collect Chest khi server spawn God's Chalice / Fist of Darkness (8445-8508 + bộ hẹn giờ 3962-4006) ----------
+    local goCollect, collectCount, ignoredChest, ignoredSpawn = false, 0, {}, {}
+    local function GetNearestChest()
+        local best, bd = nil, math.huge
+        for _, c in ipairs(CollectionService:GetTagged("_ChestTagged")) do
+            if not c:GetAttribute("IsDisabled") and not ignoredChest[c] and c:IsA("BasePart") then
+                local d = lp:DistanceFromCharacter(c.Position)
+                if d < bd then best, bd = c, d end
+            end
+        end
+        return best
+    end
+    local function PathFindChest()
+        local origin = Workspace:FindFirstChild("_WorldOrigin")
+        local pirates = origin and origin:FindFirstChild("PlayerSpawns") and origin.PlayerSpawns:FindFirstChild("Pirates")
+        if not pirates then return nil end
+        for _, m in ipairs(pirates:GetChildren()) do
+            if m:IsA("Model") and m:FindFirstChild("Part") and not ignoredSpawn[m] then return m end
+        end
+    end
+    local function ClearIgnoredSpawn() ignoredSpawn = {} end
+    function Task.Chest()
+        if not ST.chest or not goCollect then return false end
+        if collectCount >= 10 then goCollect, collectCount = false, 0 end
+        local chest = GetNearestChest()
+        if chest then
+            collectCount = collectCount + 1
+            local near0
+            repeat
+                task.wait()
+                if not Alive() then return true end
+                if (Hrp().Position - chest.Position).Magnitude <= 5 then
+                    if not near0 then near0 = tick()
+                    elseif tick() - near0 >= 5 then ignoredChest[chest] = true task.wait(0.1) end
+                    pcall(function()
+                        VirtualInput:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
+                        task.wait()
+                        VirtualInput:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
+                    end)
+                end
+                BnnToTarget(chest.CFrame, true)
+            until not chest.Parent or not ST.chest or chest:GetAttribute("IsDisabled") or ignoredChest[chest]
+                or not chest:FindFirstChild("TouchInterest") or Window.Destroyed
+            return true
+        end
+        local m = PathFindChest()
+        if m then
+            BnnToTarget(m.Part.CFrame)
+            if (m.Part.Position - Hrp().Position).Magnitude <= 100 or GetNearestChest() then ignoredSpawn[m] = true end
+            return true
+        end
+        ClearIgnoredSpawn()
+        return false
+    end
+
+    -- ---------- Auto Third World (StopThirdSea 8128 / SeaThird 8274 / AutoQuestBarito 8190) ----------
+    local whitelistedFruit, fruitPrice = nil, {}
+    local function BuildFruitLists()
+        if whitelistedFruit then return end
+        whitelistedFruit = {}
+        local ok, fruits = pcall(function() return CommF:InvokeServer("GetFruits", false) end)
+        if ok and type(fruits) == "table" then
+            for _, f in pairs(fruits) do
+                if f.Price and f.Price >= 1000000 then
+                    table.insert(whitelistedFruit, string.split(f.Name, "-")[1] .. " Fruit")
+                    fruitPrice[f.Name] = f.Price
+                end
+            end
+        end
+        fruitPrice["Dragon (East)-Dragon (East)"] = 15000000
+        fruitPrice["Dragon (West)-Dragon (West)"] = 15000000
+    end
+    local function GetBackpackFruits()
+        BuildFruitLists()
+        local out = {}
+        for _, holder in ipairs({ lp.Backpack, lp.Character }) do
+            if holder then
+                for _, t in ipairs(holder:GetChildren()) do
+                    if t:IsA("Tool") and table.find(whitelistedFruit, t.Name) then table.insert(out, t.Name) end
+                end
+            end
+        end
+        return out
+    end
+    local function HoldingAnyFruit()
+        for _, holder in ipairs({ lp.Backpack, lp.Character }) do
+            if holder then
+                for _, t in ipairs(holder:GetChildren()) do
+                    if string.find(t.Name, "Fruit") then return t.Name end
+                end
+            end
+        end
+    end
+    -- trái rẻ nhất (>= 1 triệu) trong kho để đem đổi
+    local function TakeFruitInventory()
+        BuildFruitLists()
+        local ok, inv = pcall(function() return CommF:InvokeServer("getInventory") end)
+        if not ok or type(inv) ~= "table" then return nil end
+        local bestPrice, bestName = math.huge, nil
+        for _, it in pairs(inv) do
+            if it.Type == "Blox Fruit" and fruitPrice[it.Name] and fruitPrice[it.Name] < bestPrice then
+                bestPrice, bestName = fruitPrice[it.Name], it.Name
+            end
+        end
+        return bestName
+    end
+    local function BartiloPlate()
+        local plates = Workspace.Map.Dressrosa.BartiloPlates
+        for i = 1, 8 do
+            if plates["Plate" .. i].BrickColor == BrickColor.new("Sand yellow") then return "Plate" .. i end
+        end
+    end
+    local function ShouldThirdSea()
+        if not InSea(2) or lp.Data.Level.Value < 1500 then return false end
+        if CommF:InvokeServer("BartiloQuestProgress", "Bartilo") == 3 then
+            if CommF:InvokeServer("TalkTrevor", "1") ~= 0 then
+                if #GetBackpackFruits() >= 1 then return true end
+                if not HoldingAnyFruit() and TakeFruitInventory() then
+                    CommF:InvokeServer("LoadFruit", TakeFruitInventory())
+                end
+                return false
+            elseif not CommF:InvokeServer("ZQuestProgress", "Check") then
+                return CheckBoss("Don Swan") ~= nil
+            elseif CommF:InvokeServer("ZQuestProgress", "Check") == 0 then
+                return true
+            end
+            return false
+        end
+        return true
+    end
+    local function QuestBartilo()
+        local progress = CommF:InvokeServer("BartiloQuestProgress", "Bartilo")
+        local on = function() return ST.thirdWorld end
+        if progress == 0 then
+            local q = lp.PlayerGui.Main.Quest
+            local title = q.Container.QuestTitle.Title.Text
+            if string.find(title, "Swan Pirates") and string.find(title, "50") and q.Visible then
+                local mob = FindOrTravel({ "Swan Pirate" }, on)
+                if mob then Fight(mob, function() return ST.thirdWorld and MobAlive(mob) end, true) end
+            elseif (Hrp().Position - Vector3.new(-456.28952, 73.0200958, 299.895966)).Magnitude > 8 then
+                BnnToTarget(CFrame.new(-456.28952, 73.0200958, 299.895966))
+            else
+                CommF:InvokeServer("StartQuest", "BartiloQuest", 1)
+            end
+        elseif progress == 1 then
+            local jeremy = CheckBoss("Jeremy")
+            if jeremy then Fight(jeremy, on, false) end
+        elseif progress == 2 then
+            repeat
+                task.wait()
+                if not Alive() then return end
+                if (Hrp().Position - Vector3.new(-1835.65, 10.4325, 1679.75)).Magnitude > 100 then
+                    BnnToTarget(CFrame.new(-1835.65, 10.4325, 1679.75))
+                else
+                    local plateName = BartiloPlate()
+                    local plate = plateName and Workspace.Map.Dressrosa.BartiloPlates[plateName]
+                    if plate then
+                        Hrp().CFrame = plate.CFrame
+                        task.wait()
+                        pcall(function()
+                            firetouchinterest(plate, Hrp(), 0)
+                            firetouchinterest(plate, Hrp(), 1)
+                        end)
+                    end
+                end
+            until CommF:InvokeServer("BartiloQuestProgress", "Bartilo") == 3 or not ST.thirdWorld or Window.Destroyed
+        end
+    end
+    local function SeaThird()
+        if CommF:InvokeServer("TalkTrevor", "1") == 0 and CommF:InvokeServer("ZQuestProgress", "Check") == 1
+            and CommF:InvokeServer("ZQuestProgress", "Zou") == 0 then
+            CommF:InvokeServer("TravelZou")
+        end
+        if not (InSea(2) and lp.Data.Level.Value >= 1500) then return end
+        if CommF:InvokeServer("BartiloQuestProgress", "Bartilo") ~= 3 then QuestBartilo() return end
+        if CommF:InvokeServer("TalkTrevor", "1") ~= 0 then
+            if #GetBackpackFruits() >= 1 then
+                local spot = CFrame.new(-339.79840087891, 331.86065673828, 643.83178710938)
+                BnnToTarget(spot)
+                if (spot.Position - Hrp().Position).Magnitude <= 5 and CommF:InvokeServer("TalkTrevor", "1") ~= 1 then
+                    for _, n in ipairs(GetBackpackFruits()) do
+                        local tool = lp.Backpack:FindFirstChild(n)
+                        if tool then pcall(function() lp.Character.Humanoid:EquipTool(tool) end) end
+                    end
+                    CommF:InvokeServer("TalkTrevor", "1")
+                    CommF:InvokeServer("TalkTrevor", "2")
+                    CommF:InvokeServer("TalkTrevor", "3")
+                end
+            elseif not HoldingAnyFruit() and TakeFruitInventory() then
+                CommF:InvokeServer("LoadFruit", TakeFruitInventory())
+            end
+        elseif not CommF:InvokeServer("ZQuestProgress", "Check") then
+            local swan = CheckBoss("Don Swan")
+            if swan then Fight(swan, function() return ST.thirdWorld end, false) end
+        elseif CommF:InvokeServer("ZQuestProgress", "Check") == 0 then
+            local indra = Workspace.Map:FindFirstChild("IndraIsland")
+            if indra and (Hrp().Position - indra.Part.Position).Magnitude > 1000 then
+                BnnToTarget(INDRA_ISLAND_CF)
+                if (INDRA_ISLAND_CF.Position - Hrp().Position).Magnitude <= 5 then
+                    CommF:InvokeServer("ZQuestProgress", "Begin")
+                end
+            else
+                for _, m in ipairs(Workspace.Enemies:GetChildren()) do
+                    if m.Name == "rip_indra" and MobAlive(m) then
+                        if (m.HumanoidRootPart.Position - Hrp().Position).Magnitude > 300 then
+                            BnnToTarget(m.HumanoidRootPart.CFrame)
+                        else
+                            repeat
+                                task.wait()
+                                if not Alive() then return end
+                                SizePart(m)
+                                BnnToTarget(m.HumanoidRootPart.CFrame * Offset())
+                                EquipSelectedWeapon()
+                                ClickM1(m)
+                            until not Workspace.Enemies:FindFirstChild("rip_indra") or not ST.thirdWorld or Window.Destroyed
+                        end
+                        break
+                    end
+                end
+            end
+        end
+    end
+    function Task.ThirdWorld()
+        if not ST.thirdWorld or not InSea(2) then return false end
+        if ShouldThirdSea() then SeaThird() return true end
+        return false
+    end
+
+    -- ---------- Boss: Darkbeard / Rip Indra / Soul Reaper (8519-8666) ----------
+    local function StandOn(part) return (part.Position - Hrp().Position).Magnitude <= 5 end
+    function Task.Darkbeard()
+        if not ST.attackDark then return false end
+        local boss = CheckBoss("Darkbeard")
+        if boss then Fight(boss, function() return ST.attackDark end, false) return true end
+        local hasFist = HasItem("Fist of Darkness")
+        if ST.summonDark and hasFist then
+            local det = Workspace.Map.DarkbeardArena.Summoner.Detection
+            if StandOn(det) then
+                EquipByName("Fist of Darkness")
+                pcall(function()
+                    local fist = lp.Character["Fist of Darkness"].Handle
+                    firetouchinterest(fist, det, 0) firetouchinterest(fist, det, 1)
+                    firetouchinterest(Hrp(), det, 0) firetouchinterest(Hrp(), det, 1)
+                end)
+            else
+                BnnToTarget(det.CFrame)
+            end
+            return true
+        end
+        if ST.hopDark and not (ST.summonDark and hasFist) then task.spawn(HopOnce) end
+        return false
+    end
+    function Task.Indra()
+        if ST.attackIndra then
+            local boss = CheckBoss("rip_indra True Form")
+            if boss then Fight(boss, function() return ST.attackIndra end, false) return true end
+        end
+        local function CastleReady()
+            local castle = Workspace.Map:FindFirstChild("Boat Castle")
+            return castle ~= nil and castle.Summoner.Circle:FindFirstChildOfClass("Part") ~= nil
+        end
+        local function DetectButtons()
+            for _, p in ipairs(Workspace.Map["Boat Castle"].Summoner.Circle:GetChildren()) do
+                if p:IsA("Part") and p:FindFirstChild("Part") and p.Part.BrickColor.Name ~= "Lime green" then return p end
+            end
+        end
+        local function TouchPadHaki()
+            local pad = DetectButtons()
+            if not pad then return end
+            local color = pad.BrickColor.Name
+            local skin = (color == "Hot pink" and "Winter Sky") or (color == "Really red" and "Pure Red") or (color == "Oyster" and "Snow White")
+            if not skin then return end
+            pcall(function()
+                game:GetService("ReplicatedStorage").Modules.Net["RF/FruitCustomizerRF"]:InvokeServer(
+                    { StorageName = skin, Type = "AuraSkin", Context = "Equip" })
+            end)
+            if skin ~= "Winter Sky" then CommF:InvokeServer("activateColor", skin) end
+            BnnToTarget(pad.CFrame)
+            task.wait(2)
+        end
+        if ST.touchPad and ST.summonIndra then
+            if HasItem("God's Chalice") then
+                if not CastleReady() then BnnToTarget(BOAT_CASTLE_SPOT) return true end
+                if DetectButtons() then TouchPadHaki() return true end
+                EquipByName("God's Chalice")
+                BnnToTarget(Workspace.Map["Boat Castle"].Summoner.Detection.CFrame)
+                return true
+            end
+        elseif ST.touchPad then
+            if not CastleReady() then BnnToTarget(BOAT_CASTLE_SPOT) return true end
+            if DetectButtons() then TouchPadHaki() end
+            return true
+        elseif ST.summonIndra and HasItem("God's Chalice") then
+            if not CastleReady() then BnnToTarget(BOAT_CASTLE_SPOT) return true end
+            EquipByName("God's Chalice")
+            BnnToTarget(Workspace.Map["Boat Castle"].Summoner.Detection.CFrame)
+            return true
+        end
+        return false
+    end
+    function Task.SoulReaper()
+        if not ST.attackReaper then return false end
+        local boss = CheckBoss("Soul Reaper")
+        if boss then Fight(boss, function() return ST.attackReaper end, false) return true end
+        if ST.summonReaper and HasItem("Hallow Essence") then
+            local castle = Workspace.Map:FindFirstChild("Haunted Castle")
+            if not castle or not castle.Summoner:FindFirstChild("Detection") then BnnToTarget(HAUNTED_SPOT) return true end
+            local det = castle.Summoner.Detection
+            if (Hrp().Position - det.Position).Magnitude > 8 then BnnToTarget(det.CFrame) else EquipByName("Hallow Essence") end
+            return true
+        end
+        return false
+    end
+
+    -- ---------- Elite Hunter (8867-8903) ----------
+    local function DetectElite()
+        for _, o in ipairs(game:GetService("ReplicatedStorage"):GetChildren()) do
+            if o:IsA("Model") and table.find(ELITE_NAMES, o.Name) and MobAlive(o) then return o end
+        end
+        for _, o in ipairs(Workspace.Enemies:GetChildren()) do
+            if o:IsA("Model") and table.find(ELITE_NAMES, o.Name) and MobAlive(o) then return o end
+        end
+    end
+    local function RunElite(elite, on)
+        local q = lp.PlayerGui.Main.Quest
+        if not string.find(q.Container.QuestTitle.Title.Text, elite.Name) or not q.Visible then
+            CommF:InvokeServer("AbandonQuest")
+            CommF:InvokeServer("EliteHunter")
+        else
+            Fight(elite, on, false)
+        end
+    end
+    function Task.Elite()
+        if not ST.elite then return false end
+        local elite = DetectElite()
+        if elite then RunElite(elite, function() return ST.elite end) return true end
+        if ST.eliteHop then
+            if not HasItem("God's Chalice") then HopOnce() else BnnToTarget(ELITE_SAFE_SPOT) end
+        end
+        return false
+    end
+
+    -- ---------- Dough King (8690-8866) ----------
+    function Task.DoughKing()
+        if not ST.attackDough then return false end
+        local on = function() return ST.attackDough end
+        local boss = CheckBoss("Dough King")
+        if boss then Fight(boss, on, false) return true end
+        local hasSweet = HasItem("Sweet Chalice")
+        if ST.hopDough and not (ST.summonDough and hasSweet) then task.spawn(HopOnce) end
+        if not ST.summonDough then return false end
+        if not hasSweet then
+            if CommF:InvokeServer("SweetChaliceNpc") == "Where are the items?" then
+                if not CountItem("Conjured Cocoa", 10) then
+                    local mob, moved = FindOrTravel(COCOA_MOBS, on)
+                    if mob then Fight(mob, function() return ST.attackDough and MobAlive(mob) end, true) return true end
+                    return moved
+                elseif not HasItem("God's Chalice") then
+                    local elite = DetectElite()
+                    if elite then RunElite(elite, on) return true end
+                    Notify("Đang chờ Elite Hunter (cần God's Chalice để đổi Sweet Chalice)")
+                    task.wait(5)
+                    return true
+                end
+            end
+            return false
+        end
+        local mob, moved = FindOrTravel(CAKE_MOBS, on)
+        if mob then Fight(mob, function() return ST.attackDough and MobAlive(mob) end, true) return true end
+        return moved
+    end
+
+    -- ---------- Auto Factory / Pirate Raid (8905-8945) ----------
+    function Task.Factory()
+        if not ST.factory then return false end
+        local core = CheckBoss("Core")
+        if core then Fight(core, function() return ST.factory end, false, CFrame.new(0, 20, 0)) return true end
+        return false
+    end
+    local detectRaidCastle = false
+    local function GetPirateRaid(fromRS)
+        local folder = fromRS and game:GetService("ReplicatedStorage") or Workspace.Enemies
+        for _, v in ipairs(folder:GetChildren()) do
+            if v:IsA("Model") and v.Name ~= "Oni2" and not string.find(v.Name, "Boss") and not string.find(v.Name, "Friend")
+                and not string.find(v.Name, "Wraith") and v.Name ~= "rip_indra True Form" and MobAlive(v)
+                and (v.HumanoidRootPart.Position - Vector3.new(-5543, 313, -2964)).Magnitude < 1000 then
+                return v
+            end
+        end
+    end
+    function Task.PirateRaid()
+        if not ST.pirateRaid then return false end
+        local mob = GetPirateRaid() or GetPirateRaid(true)
+        if mob then
+            detectRaidCastle = true
+            local o = Offset()
+            repeat
+                task.wait()
+                if not Alive() then return true end
+                EquipSelectedWeapon()
+                SizePart(mob)
+                ClickM1(mob)
+                BnnToTarget(mob.HumanoidRootPart.CFrame * o)
+            until not MobAlive(mob) or not ST.pirateRaid or Window.Destroyed
+            return true
+        elseif detectRaidCastle then
+            local t0, found = os.clock(), false
+            repeat
+                task.wait()
+                found = (GetPirateRaid() or GetPirateRaid(true)) ~= nil or found
+            until os.clock() - t0 >= 10 or found or not ST.pirateRaid
+            if not found then detectRaidCastle = false end
+            return true
+        end
+        return false
+    end
+
+    -- ---------- Teleport To Fruit (8947-8965) ----------
+    function Task.Fruit()
+        if not ST.fruit then return false end
+        local fruit
+        for _, o in ipairs(Workspace:GetChildren()) do
+            if (o:IsA("Tool") or o:IsA("Model")) and string.find(o.Name, "Fruit") and o:FindFirstChild("Handle") then fruit = o break end
+        end
+        if fruit then
+            if (fruit.Handle.Position - Hrp().Position).Magnitude <= 5 then
+                getgenv().noclip = false
+                pcall(function()
+                    VirtualInput:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
+                    task.wait()
+                    VirtualInput:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
+                end)
+            else
+                BnnToTarget(fruit.Handle.CFrame, true)
+            end
+            return true
+        elseif ST.fruitHop then
+            HopOnce()
+            task.wait(5)
+        end
+        return false
+    end
+
+    -- ---------- Vòng chạy chính + nhường farm chính ----------
+    local ORDER = { "NewWorld", "Chest", "ThirdWorld", "Darkbeard", "Indra", "SoulReaper", "DoughKing", "Elite", "Factory", "PirateRaid", "Fruit" }
+    local paused, loopRunning, idleTicks = false, false, 0
+
+    local function PauseMainFarm()
+        if paused then return end
+        if farmRunning and farmThread then
+            pcall(task.cancel, farmThread)
+            farmThread = nil
+            paused = true
+            pcall(CancelFlight)
+        end
+    end
+    local function ResumeMainFarm()
+        if not paused then return end
+        paused = false
+        if farmRunning and farmThread == nil then
+            if farmMode == "Farm Level" then farmThread = task.spawn(farmLevelLoop)
+            elseif farmMode == "Farm Bones" then farmThread = task.spawn(farmBonesLoop) end
+        end
+    end
+
+    local function StackLoop()
+        if loopRunning then return end
+        loopRunning = true
+        local warned = {}
+        while AnyOn() and not Window.Destroyed do
+            task.wait(0.1)
+            if Alive() then
+                local acted = false
+                for _, name in ipairs(ORDER) do
+                    local ok, res = pcall(Task[name])
+                    if not ok then
+                        if not warned[name] then warned[name] = true Notify("Stack Farm (" .. name .. ") lỗi: " .. tostring(res)) end
+                    elseif res then
+                        acted = true
+                        break
+                    end
+                end
+                if acted then
+                    idleTicks = 0
+                    PauseMainFarm()
+                else
+                    idleTicks = idleTicks + 1
+                    if idleTicks >= 6 then ResumeMainFarm() end
+                end
+            end
+        end
+        loopRunning = false
+        ResumeMainFarm()
+        if not farmRunning then pcall(CancelFlight) end
+    end
+
+    -- Bộ hẹn giờ Chalice / Fist of Darkness: còn <= 5s thì bật cờ đi nhặt rương (3962-4006)
+    local chestTimerRunning = false
+    local function ChestTimer()
+        if chestTimerRunning then return end
+        chestTimerRunning = true
+        while ST.chest and not Window.Destroyed do
+            task.wait(0.25)
+            pcall(function()
+                local oldest, bestTime = nil, math.huge
+                local origin = Workspace:FindFirstChild("_WorldOrigin")
+                for _, l in ipairs(origin.Locations:GetChildren()) do
+                    local t = l:GetAttribute("TimeIn")
+                    if t and t < bestTime then oldest, bestTime = l, t end
+                end
+                if oldest then
+                    local e, period = tick() - 25200 - bestTime, 14400
+                    local left = period - e % period
+                    if math.floor(left / 3600) == 0 and math.floor(left % 3600 / 60) == 0 and math.floor(left % 60) <= 5 then
+                        goCollect = true
+                    end
+                end
+            end)
+        end
+        chestTimerRunning = false
+    end
+
+    local function Set(key, on, extra)
+        ST[key] = on == true
+        if ST[key] and extra then extra() end
+        if AnyOn() then task.spawn(StackLoop) end
+    end
+    local function NeedAttack(key, label)
+        if not ST[key] then Notify("Bật " .. label .. " trước") end
+    end
+
+    -- Dough King: có Sweet Chalice thì spam CakePrinceSpawner (7939-7945)
+    local cakeSpam = false
+    local function CakeSpawnerLoop()
+        if cakeSpam then return end
+        cakeSpam = true
+        while ST.summonDough and not Window.Destroyed do
+            task.wait(0.25)
+            if HasItem("Sweet Chalice") then pcall(function() CommF:InvokeServer("CakePrinceSpawner") end) end
+        end
+        cakeSpam = false
+    end
+
+    -- ---------- UI ----------
+    local function AddToggle(section, name, desc, key, extra)
+        local ctl = section:CreateToggle({ Name = name, Default = false, Callback = function(on) Set(key, on, extra and function() extra(on) end) end })
+        if desc then section:CreateLabel({ Name = "   " .. desc }) end
+        return ctl
+    end
+
+    local WorldSection = StackFarmTab:CreateSection("Auto World")
+    AddToggle(WorldSection, "Auto New World", nil, "newWorld")
+    AddToggle(WorldSection, "Auto Third World", nil, "thirdWorld")
+
+    local FruitSection = StackFarmTab:CreateSection("Devil Fruit")
+    AddToggle(FruitSection, "Collect Chest When Server Spawn God's Chalice or Fist of Darkness", nil, "chest", function() task.spawn(ChestTimer) end)
+    AddToggle(FruitSection, "Teleport To Fruit", nil, "fruit")
+    AddToggle(FruitSection, "Teleport To Fruit [ Hop Server ]", nil, "fruitHop")
+
+    local EventSection = StackFarmTab:CreateSection("Event Game")
+    AddToggle(EventSection, "Auto Factory", nil, "factory")
+    AddToggle(EventSection, "Auto Pirate Raid", nil, "pirateRaid")
+
+    local IndraSection = StackFarmTab:CreateSection("Boss Rip Indra")
+    AddToggle(IndraSection, "Auto Elite Hunter", nil, "elite")
+    AddToggle(IndraSection, "Hop Server Elite Hunter", "Hop if u have God chalice and teleport in safezone", "eliteHop")
+    AddToggle(IndraSection, "Auto Touch Pad Haki", nil, "touchPad")
+    AddToggle(IndraSection, "Auto Summon Rip Indra", nil, "summonIndra")
+    AddToggle(IndraSection, "Attack Rip Indra", nil, "attackIndra")
+
+    local ReaperSection = StackFarmTab:CreateSection("Boss Soul Reaper")
+    AddToggle(ReaperSection, "Attack Soul Reaper", nil, "attackReaper")
+    AddToggle(ReaperSection, "Summon Soul Reaper", nil, "summonReaper", function() NeedAttack("attackReaper", "Attack Soul Reaper") end)
+
+    local DoughSection = StackFarmTab:CreateSection("Boss Dough King")
+    AddToggle(DoughSection, "Attack Dough King", nil, "attackDough")
+    AddToggle(DoughSection, "Summon Dough King", nil, "summonDough", function()
+        NeedAttack("attackDough", "Attack Dough King")
+        task.spawn(CakeSpawnerLoop)
+    end)
+    AddToggle(DoughSection, "Hop Find Dough King", nil, "hopDough", function() NeedAttack("attackDough", "Attack Dough King") end)
+
+    local DarkSection = StackFarmTab:CreateSection("Boss Darkbeard")
+    AddToggle(DarkSection, "Attack Darkbeard", nil, "attackDark")
+    AddToggle(DarkSection, "Summon Darkbeard", nil, "summonDark", function() NeedAttack("attackDark", "Attack Darkbeard") end)
+    AddToggle(DarkSection, "Hop Find Darkbeard", nil, "hopDark", function() NeedAttack("attackDark", "Attack Darkbeard") end)
 end
 
 
