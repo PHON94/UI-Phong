@@ -11,13 +11,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-    OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {1, 1, 1, 1, 1, 1},
-    TabBatchDelay       = 10,
-    TabRevealStagger    = 10,
 })
 
 -- SERVICES
@@ -37,6 +30,7 @@ local LocalPlayerTab = Window:CreateTab("Local Player")
 local SettingFarmTab = Window:CreateTab("Setting Farm")
 local SkillTab       = Window:CreateTab("Hold and Select Skill")
 local FarmingTab     = Window:CreateTab("Farming")
+local SeaEventTab     = Window:CreateTab("Sea Event")
 local V4Tab          = Window:CreateTab("V4")
 
 
@@ -4685,6 +4679,1046 @@ do
         end
     end)
 end
+-- =====================================================
+-- TAB: SEA EVENT — port từ Banana Cat (DevxBananaCat), theo ảnh: section "Setting" + section "Farming"
+--   Setting    11855-12080  Select Zone / Sea Events / Boat / Weapons Use Skill, các công tắc vũ khí và né skill
+--   Boat tween 12108-12244  manageTween (tween thuyền theo Heartbeat, tự hạ tốc khi bị server kéo lại)
+--   Thuyền     12273-12412  BuyBoatAndTeleBoat (mua thuyền ở Tiki, lái tới Zone, tự sửa tàu)
+--   Sự kiện    12436-12720  DetectSeaEvents, AutoUseSkillSeabeast, AutoSeabeast
+--   Farming    12721-12882  Select Friend, Refresh Player, Auto Sea Event (With Friend), Auto Repair, Auto Find Mirage
+--   Phụ        9554-9625 (checkboat, TeleportSeaEvents, DecectPartRoughSea), 6172-6264 (SpamGun*), 6310-6330
+-- Bỏ qua (banana có, ảnh không có):
+--   * Kitsune Event, Leviathan Event, Boat Setting (Fly Boat, tốc độ thuyền) ở các section sau của tab banana.
+--   * SpinBoat (hàm không được gọi ở đâu), UsedualFlock, StackFarmOther, Webhook Find Mirage, Hop server.
+--   * Tốc độ thuyền cố định 350 (banana đọc từ slider "Value Speed Tween Boat" trong Boat Setting).
+-- Khác bản gốc:
+--   * Bay bằng BnnToTarget; dodge (ReadyToDodge) cộng 200 studs Y ngay trong hàm bay của tab này.
+--   * Bấm skill dùng SkillApi của hub (tab Hold and Select Skill) thay cho CheckCDSkillTransformation + holdskill.
+--   * Dragonstorm cần getupvalues/debug.getupvalue/debug.setupvalue; thiếu thì báo và bỏ qua phát bắn.
+--   * Refresh Player dựng lại hộp Select Friend (thư viện chưa có SetOptions).
+--   * Mô tả dưới công tắc hiển thị bằng nhãn nhỏ (thư viện CreateToggle chưa có Desc).
+--   * Chưa lưu cài đặt vào file.
+-- =====================================================
+do
+    local Workspace = workspace
+    local CoreGui   = game:GetService("CoreGui")
+    local RS        = ReplicatedStorage
+
+    -- ---------- Trạng thái (Settings[...] của banana) ----------
+    local SE = {
+        zone = "Zone 1", events = {}, boat = nil, weapons = {},
+        dragonstorm = false, skullGuitar = false, autoChangeSG = false, autoChangeBoat = false,
+        fruitM1 = false, resetBuyBoat = false, dodgeShark = false, dodgeBeast = false,
+        roughSea = false, tweenUntil = false, backOver10km = false,
+        friend = nil, withFriend = false, repair = false, auto = false, findMirage = false,
+    }
+
+    local ZONES = {
+        ["Zone 1"] = CFrame.new(-21767.4765625, 0, 5815.41259765625),
+        ["Zone 2"] = CFrame.new(-26017.931640625, 0, 5657.8837890625),
+        ["Zone 3"] = CFrame.new(-29545.703125, 0, 6377.98974609375),
+        ["Zone 4"] = CFrame.new(-33609.7578125, 0, 7422.890625),
+        ["Zone 5"] = CFrame.new(-38480.42578125, 0, 10350.943359375),
+        ["Zone 6"] = CFrame.new(-32975.9921875, 0, 25963.7109375),
+    }
+    local BRIGADE_NAMES = { "PirateBrigade", "PirateGrandBrigade" }
+    local SHARK_NAMES   = { "Fish Crew Member", "Shark" }
+    local SEA3_IDS      = { 7449423635, 100117331123089 }
+    local TIKI_SPOT     = CFrame.new(-16204.0810546875, 9.0863618850708, 479.2259521484375)
+    local SEA1_SPOT     = CFrame.new(-13.488054275512695, 10.311711311340332, 2927.692)
+    local DODGE_ANIMS   = { "rbxassetid://8708221792", "rbxassetid://8708222556" }
+
+    local function InSea3() return table.find(SEA3_IDS, game.PlaceId) ~= nil end
+
+    local function SeaNotify(text)
+        pcall(function() Window:Notify({ Title = "PhongdzHub", Content = text, Duration = 4 }) end)
+    end
+
+    local warnedAt = {}
+    local function WarnOnce(key, text)
+        if warnedAt[key] and tick() - warnedAt[key] < 15 then return end
+        warnedAt[key] = tick()
+        SeaNotify(text)
+    end
+
+    -- ---------- Hàm dùng chung ----------
+    local function GetChar() return lp.Character end
+    local function GetHrp()
+        local c = lp.Character
+        return c and c:FindFirstChild("HumanoidRootPart")
+    end
+    local function GetHum()
+        local c = lp.Character
+        return c and c:FindFirstChildOfClass("Humanoid")
+    end
+    local function IsSitting()
+        local h = GetHum()
+        return h ~= nil and h.Sit
+    end
+    local function Dist(pos)
+        local hrp = GetHrp()
+        if not hrp or not pos then return math.huge end
+        return (hrp.Position - pos).Magnitude
+    end
+
+    local function MobAlive(m)
+        if not m or not m.Parent or not m:FindFirstChild("HumanoidRootPart") then return false end
+        local h = m:FindFirstChildWhichIsA("Humanoid")
+        return h ~= nil and h.Health > 0
+    end
+
+    -- DetectMob (6310): mob sống gần nhất theo tên hoặc danh sách tên
+    local function DetectMob(names)
+        local hrp = GetHrp()
+        local enemies = Workspace:FindFirstChild("Enemies")
+        if not hrp or not enemies then return nil end
+        local best, bestDist = nil, math.huge
+        for _, m in ipairs(enemies:GetChildren()) do
+            local match = (type(names) == "table" and table.find(names, m.Name)) or m.Name == names
+            if match and MobAlive(m) then
+                local d = (m.HumanoidRootPart.Position - hrp.Position).Magnitude
+                if d < bestDist then best, bestDist = m, d end
+            end
+        end
+        return best
+    end
+
+    -- CheckNameBoss (6324): boss nằm trong ReplicatedStorage
+    local function CheckNameBoss(name)
+        for _, o in ipairs(RS:GetChildren()) do
+            if o.Name == name and MobAlive(o) then return o end
+        end
+        return nil
+    end
+
+    local function EquipTool(tool)
+        local hum = GetHum()
+        if tool and hum and tool.Parent ~= lp.Character then
+            pcall(function() hum:EquipTool(tool) end)
+        end
+    end
+
+    -- ---------- Bay (BnnToTarget + dodge) ----------
+    local dodge = { ready = false, beastY = 0 } -- ready = ReadyToDodge của banana; beastY = PosDodgeskill
+    local function Fly(cf)
+        if typeof(cf) ~= "CFrame" then return end
+        if dodge.ready then cf = cf * CFrame.new(0, 200, 0) end
+        BnnToTarget(cf)
+    end
+
+    -- ---------- Thuyền ----------
+    -- checkboat (9554)
+    local function CheckBoat()
+        local owner = (SE.withFriend and SE.auto) and SE.friend or lp.Name
+        local boats = Workspace:FindFirstChild("Boats")
+        if not boats then return nil end
+        for _, b in ipairs(boats:GetChildren()) do
+            if b:IsA("Model") and b:FindFirstChild("Owner") and tostring(b.Owner.Value) == owner then
+                local hp = b:FindFirstChild("Humanoid")
+                if hp and hp.Value > 0 then return b end
+            end
+        end
+        return nil
+    end
+
+    local function SetBoatNoclip(model, off)
+        for _, p in ipairs(model:GetDescendants()) do
+            if p:IsA("BasePart") then
+                if off and p.CanCollide then p.CanCollide = false
+                elseif not off and not p.CanCollide then p.CanCollide = true end
+            end
+        end
+    end
+
+    -- manageTween (12108-12229)
+    local env = getgenv()
+    local BoatSpeed = type(env.BoatSpeed) == "table" and env.BoatSpeed or { cap = 100, ceiling = math.huge, nextRaise = 0 }
+    env.BoatSpeed = BoatSpeed
+    local BOAT_EPS = 5
+    local boatTweens = setmetatable({}, { __mode = "k" })
+    local boatActiveCount = 0
+
+    local function Ping()
+        local ok, v = pcall(function()
+            return game:GetService("Stats").Network.ServerStatsItem["Data Ping"]:GetValue()
+        end)
+        return ok and v / 1000 or 0.1
+    end
+
+    local function SetCharCollide(solid)
+        local c = lp.Character
+        if not c then return end
+        for _, p in ipairs(c:GetDescendants()) do
+            if p:IsA("BasePart") then p.CanCollide = solid end
+        end
+    end
+
+    local function ManageTween(seat, targetCF, speed, key)
+        if not seat or not seat:IsA("BasePart") or typeof(targetCF) ~= "CFrame" then return nil end
+        speed = math.max(tonumber(speed) or 350, 1)
+        key = key or "TweenBoat"
+        if not boatTweens[seat] and (seat.Position - targetCF.Position).Magnitude <= BOAT_EPS then return nil end
+
+        local cur = boatTweens[seat]
+        if cur and cur.TweenKey == key and cur.PlaybackState == Enum.PlaybackState.Playing then
+            cur.Target, cur.Speed = targetCF, speed
+            env[key] = cur
+            return cur
+        end
+        if cur then cur:Cancel() end
+        local old = env[key]
+        if old then pcall(function() old:Cancel() end) end
+
+        local tw = { PlaybackState = Enum.PlaybackState.Playing, Speed = speed, Target = targetCF, TweenKey = key }
+        local cancelled, paused, finished = false, false, false
+        local pos = seat.CFrame
+
+        local function finish(state)
+            if finished then return end
+            finished = true
+            tw.PlaybackState = state
+            boatActiveCount = math.max(boatActiveCount - 1, 0)
+            if boatTweens[seat] == tw then boatTweens[seat] = nil end
+            if env[key] == tw then env[key] = nil end
+            if boatActiveCount == 0 then
+                SetCharCollide(true)
+                env.noclip = false
+            end
+        end
+        function tw:Play()
+            if finished then return end
+            paused = false
+            self.PlaybackState = Enum.PlaybackState.Playing
+        end
+        function tw:Pause()
+            if finished then return end
+            paused = true
+            self.PlaybackState = Enum.PlaybackState.Paused
+        end
+        function tw:Cancel()
+            if finished then return end
+            cancelled = true
+            finish(Enum.PlaybackState.Cancelled)
+        end
+        function tw:Destroy() self:Cancel() end
+
+        boatTweens[seat] = tw
+        env[key] = tw
+        boatActiveCount = boatActiveCount + 1
+        SetCharCollide(false)
+        env.noclip = true
+
+        task.spawn(function()
+            while not cancelled and not finished and seat.Parent do
+                local dt = RunService.Heartbeat:Wait()
+                if not paused then
+                    local hum = GetHum()
+                    if not hum or hum.SeatPart ~= seat then
+                        WarnOnce("BoatNotSeated", "Chưa ngồi trên ghế thuyền nên server không nhận vị trí tween. Đã dừng tween.")
+                        finish(Enum.PlaybackState.Cancelled)
+                        break
+                    end
+                    local sp, tgt = math.min(tw.Speed, BoatSpeed.cap), tw.Target
+                    local remaining, step = (tgt.Position - pos.Position).Magnitude, 0
+                    step = sp * dt
+                    if (seat.Position - pos.Position).Magnitude > math.max(20, step * 3) then
+                        -- bị server kéo lại: hạ trần tốc độ
+                        BoatSpeed.ceiling = sp * 0.9
+                        BoatSpeed.cap = math.max(sp * 0.7, 40)
+                        BoatSpeed.nextRaise = tick() + math.max(Ping() * 4, 1)
+                        pos = seat.CFrame
+                        step = BoatSpeed.cap * dt
+                        remaining = (tgt.Position - pos.Position).Magnitude
+                    elseif remaining > step and BoatSpeed.cap <= tw.Speed and BoatSpeed.cap < BoatSpeed.ceiling
+                        and tick() >= BoatSpeed.nextRaise then
+                        BoatSpeed.cap = math.min(BoatSpeed.cap * 1.08, BoatSpeed.ceiling)
+                        BoatSpeed.nextRaise = tick() + math.max(Ping() * 4, 1)
+                    end
+                    if remaining <= step or remaining <= BOAT_EPS then
+                        pos = tgt
+                        seat.CFrame = tgt
+                        seat.AssemblyLinearVelocity = Vector3.zero
+                        seat.AssemblyAngularVelocity = Vector3.zero
+                        finish(Enum.PlaybackState.Completed)
+                        break
+                    end
+                    pos = pos:Lerp(tgt, step / remaining)
+                    seat.CFrame = pos
+                    seat.AssemblyLinearVelocity = Vector3.zero
+                    seat.AssemblyAngularVelocity = Vector3.zero
+                end
+            end
+            if not finished then finish(Enum.PlaybackState.Cancelled) end
+        end)
+        return tw
+    end
+
+    local function TweenBoat(boat, cf, speed)
+        if not (boat and boat:FindFirstChild("VehicleSeat")) then return nil end
+        return ManageTween(boat.VehicleSeat, cf, speed or 350, "TweenBoat")
+    end
+
+    -- hàm y() (12236): huỷ tween thuyền
+    local function StopBoatTween()
+        local t = env.TweenBoat
+        if t then pcall(function() t:Cancel() end) end
+        env.TweenBoat = nil
+    end
+    local function StopAllBoatTweens()
+        for _, k in ipairs({ "TweenBoat", "TweenBoatBack" }) do
+            local t = env[k]
+            if t then pcall(function() t:Pause() t:Cancel() end) end
+            env[k] = nil
+        end
+    end
+
+    -- DecectPartRoughSea (9599)
+    local roughOffset = 0
+    local function DetectRoughSea()
+        local origin = Workspace:FindFirstChild("_WorldOrigin")
+        local locs = origin and origin:FindFirstChild("Locations")
+        if not locs then return nil end
+        local rain = origin:FindFirstChild("RainEmitterPart")
+        for _, p in ipairs(locs:GetChildren()) do
+            if p.Name == "Rough Sea" and lp:DistanceFromCharacter(p.Position) <= 3000
+                and not (rain and rain.Size == Vector3.new(0.001, 0.001, 0.001))
+                and not p:FindFirstChild("Ignored") then
+                return p
+            end
+        end
+        return nil
+    end
+
+    local function SelectedZoneCF() return ZONES[SE.zone] or ZONES["Zone 1"] end
+
+    -- ---------- Phát hiện sự kiện (12436) ----------
+    local function SeaBeastMaxHp(beast)
+        local ok, text = pcall(function() return beast.HealthBBG.Frame.TextLabel.Text end)
+        if not ok then return 0 end
+        local maxText = string.match(text, "/%s*([%d,]+)")
+        return tonumber((((maxText or ""):gsub(",", "")))) or 0
+    end
+
+    local function DetectSeaEvents(any)
+        local ev = SE.events
+        if any or ev.SeaBeast then
+            local beasts = Workspace:FindFirstChild("SeaBeasts")
+            for _, c in ipairs(beasts and beasts:GetChildren() or {}) do
+                if c.Name == "SeaBeast1" and c:FindFirstChild("HumanoidRootPart") and c:FindFirstChild("HealthBBG")
+                    and SeaBeastMaxHp(c) >= 90000 and lp:DistanceFromCharacter(c.HumanoidRootPart.Position) < 2000 then
+                    return c
+                end
+            end
+        end
+        if any or ev.Terrorshark then
+            local ts = CheckNameBoss("Terrorshark")
+            if ts and lp:DistanceFromCharacter(ts.HumanoidRootPart.Position) < 2000 then return ts end
+        end
+        if any or ev.Ship then
+            local enemies = Workspace:FindFirstChild("Enemies")
+            for _, c in ipairs(enemies and enemies:GetChildren() or {}) do
+                if c:FindFirstChild("Engine") and c:FindFirstChild("Health") and c.Health.Value > 0
+                    and lp:DistanceFromCharacter(c.Engine.Position) < 2000 then
+                    if ev["Only Farm Ship Brigade"] then
+                        if table.find(BRIGADE_NAMES, c.Name) then return c end
+                    else
+                        return c
+                    end
+                end
+            end
+        end
+        if any or ev.Shark then
+            local s = DetectMob(SHARK_NAMES)
+            if s and lp:DistanceFromCharacter(s.HumanoidRootPart.Position) < 2000 then return s end
+        end
+        if any or ev.Piranha then
+            local p = DetectMob("Piranha")
+            if p and lp:DistanceFromCharacter(p.HumanoidRootPart.Position) < 2000 then return p end
+        end
+        return false
+    end
+
+    -- TeleportSeaEvents (9568)
+    local function TeleportSeaEvents(v)
+        if not v then return end
+        if v:FindFirstChild("Engine") and v:FindFirstChild("Health") and v.Health.Value > 0 then
+            Fly(v.Engine.CFrame * CFrame.new(0, SE.fruitM1 and -25 or -15, 0))
+            return
+        end
+        local hrp = v:FindFirstChild("HumanoidRootPart")
+        if v.Name == "SeaBeast1" and hrp then
+            if (Vector3.new(0, hrp.Position.Y, 0) - Vector3.new(0, -60, 0)).Magnitude <= 175 then
+                if SE.fruitM1 then
+                    Fly(hrp.CFrame * CFrame.new(0, 200 + dodge.beastY, 0))
+                else
+                    Fly(hrp.CFrame * CFrame.new(0, 200 + dodge.beastY, 50))
+                end
+            else
+                Fly(CFrame.new(hrp.Position.X, 140, hrp.Position.Z))
+            end
+        else
+            local up = SE.fruitM1 and 20 or (v.Name == "Terrorshark" and 60 or 20)
+            local hum = v:FindFirstChildWhichIsA("Humanoid")
+            if hum and hum.Health > 0 and hrp then
+                Fly(hrp.CFrame * CFrame.new(0, up, 0))
+            end
+        end
+    end
+
+    -- ---------- Skill / súng ----------
+    local function SkillsGui()
+        local main = lp.PlayerGui:FindFirstChild("Main")
+        return main and main:FindFirstChild("Skills")
+    end
+
+    local function PressReadySkill(tool, tip)
+        local key = tool and SkillApi.FindReadyKey(tool)
+        if not key then return false end
+        EquipTool(tool)
+        if lp.Character and lp.Character:FindFirstChild(tool.Name) then
+            return SkillApi.PressAsync(key, tip)
+        end
+        return false
+    end
+
+    -- UseSkillGun (12499)
+    local function UseSkillGun()
+        local gun = NameWeapon("Gun")
+        local gui = SkillsGui()
+        if gun and gui and not gui:FindFirstChild(gun.Name) then EquipTool(gun) return end
+        PressReadySkill(gun, "Gun")
+    end
+
+    -- AutoUseSkillSeabeast (12523): thứ tự ưu tiên Melee, Sword, Gun, Blox Fruit
+    local function AutoUseSkillSeabeast()
+        local sel, gui = SE.weapons, SkillsGui()
+        if not gui then return end
+        local tools = {}
+        for _, tip in ipairs({ "Melee", "Sword", "Gun", "Blox Fruit" }) do
+            if sel[tip] then tools[tip] = NameWeapon(tip) end
+        end
+        for _, tip in ipairs({ "Melee", "Sword", "Blox Fruit", "Gun" }) do
+            local tool = tools[tip]
+            if tool and not gui:FindFirstChild(tool.Name) then EquipTool(tool) return end
+        end
+        for _, tip in ipairs({ "Melee", "Sword", "Gun", "Blox Fruit" }) do
+            if tools[tip] and PressReadySkill(tools[tip], tip) then return end
+        end
+    end
+
+    -- SpamGunSkullGuitar (6254)
+    local function SpamSkullGuitar(part)
+        local tool = lp.Character and lp.Character:FindFirstChild("Skull Guitar")
+        if not tool or not part then return end
+        if CombatUtil and CombatUtil:IsGunReloading(tool) then return end
+        local re = tool:FindFirstChild("RemoteEvent")
+        if re then pcall(function() re:FireServer("TAP", part.Position) end) end
+    end
+
+    -- SpamGunDragonStorm (6172): tính lại bộ đếm Validator2 từ upvalue của CombatController.Attack
+    local dsWarned = false
+    local function SpamDragonstorm(part)
+        local tool = lp.Character and lp.Character:FindFirstChild("Dragonstorm")
+        if not tool or not part then return end
+        if CombatUtil and CombatUtil:IsGunReloading(tool) then return end
+        if not (getupvalues and debug and debug.getupvalue and debug.setupvalue) then
+            if not dsWarned then
+                dsWarned = true
+                SeaNotify("Executor không có getupvalues/debug.getupvalue, không bắn được Dragonstorm.")
+            end
+            return
+        end
+        pcall(function()
+            local attack = getupvalues(require(RS.Controllers.CombatController).Attack)[9]
+            local I, M, O, V = debug.getupvalue(attack, 15), debug.getupvalue(attack, 13),
+                debug.getupvalue(attack, 16), debug.getupvalue(attack, 17)
+            local N, Y, P = debug.getupvalue(attack, 14), debug.getupvalue(attack, 12), debug.getupvalue(attack, 18)
+            local q = Y * M
+            local d = ((N * M + Y * I) % O * O + q) % V
+            N = math.floor(d / O)
+            Y = d - N * O
+            P = P + 1
+            debug.setupvalue(attack, 15, I)
+            debug.setupvalue(attack, 13, M)
+            debug.setupvalue(attack, 16, O)
+            debug.setupvalue(attack, 17, V)
+            debug.setupvalue(attack, 14, N)
+            debug.setupvalue(attack, 12, Y)
+            debug.setupvalue(attack, 18, P)
+            RS.Remotes.Validator2:FireServer(math.floor(d / V * 16777215), P)
+            RS.Modules.Net:FindFirstChild("RE/ShootGunEvent"):FireServer(part.Position, { part })
+        end)
+    end
+
+    -- UseFruitM1Boat (6111): bắn vào một vị trí (tàu không có Humanoid)
+    local function FruitShootAt(position)
+        local char = lp.Character
+        local primary = char and (char.PrimaryPart or char:FindFirstChild("HumanoidRootPart"))
+        local tool = GetHeldFruit()
+        if not primary or not tool then return false end
+        local lcr = tool:FindFirstChild("LeftClickRemote")
+        local rf  = tool:FindFirstChild("RemoteFunction")
+        local re  = tool:FindFirstChild("RemoteEvent")
+        if not lcr and rf then
+            pcall(function()
+                if re then re:FireServer(position) end
+                rf:InvokeServer("TAP")
+            end)
+            return true
+        end
+        if not lcr then return false end
+        if tool.Name == "Mammoth-Mammoth" then
+            if FruitThrottle() then pcall(function() lcr:FireServer(position) end) end
+            return true
+        end
+        if FruitThrottle() then
+            local dir = (position - primary.Position).Unit
+            pcall(function() lcr:FireServer(dir, 1) end)
+        end
+        return true
+    end
+
+    local function SetAim(cf)
+        local e = getgenv()
+        e.AimPos, e.PhongAimUntil = cf, tick() + 0.5
+        pcall(SkillApi.EnsureAimHook)
+    end
+
+    local function LoadGunIfNeeded(name)
+        local gun = NameWeapon("Gun")
+        if not gun or gun.Name ~= name then
+            pcall(function() CommF:InvokeServer("LoadItem", name) end)
+        end
+    end
+
+    -- ---------- Mua thuyền + lái tới Zone (12287-12412) ----------
+    local function BuyBoatAndTeleBoat(stopOnly)
+        local boat = CheckBoat()
+        if SE.withFriend and SE.auto then
+            local fr = Players:FindFirstChild(SE.friend or "")
+            local fHrp = fr and fr.Character and fr.Character:FindFirstChild("HumanoidRootPart")
+            if fHrp then Fly(fHrp.CFrame) end
+            return
+        end
+        if not SE.auto and not stopOnly then return end
+
+        local hrp, hum = GetHrp(), GetHum()
+        if not hrp or not hum then return end
+
+        if not boat or lp:DistanceFromCharacter(boat.VehicleSeat.Position) >= 4000 then
+            local spot = InSea3() and TIKI_SPOT or SEA1_SPOT
+            if (spot.Position - hrp.Position).Magnitude > 8 then
+                if (spot.Position - hrp.Position).Magnitude > 1000 and InSea3() and SE.resetBuyBoat then
+                    if not lp:GetAttribute("CurrentLocation") or lp:GetAttribute("CurrentLocation") ~= "Tiki Outpost" then
+                        local sp = lp.Data.LastSpawnPoint.Value
+                        if sp == "Tiki" or sp == "Tiki2" then
+                            hum.Health = 0
+                            return
+                        end
+                    end
+                end
+                Fly(spot)
+            else
+                local choice = SE.boat
+                if not choice then
+                    WarnOnce("SelectBoat", "Chọn thuyền ở Sea Event > Select Boat trước đã.")
+                    return
+                end
+                local isBrigade = choice == "Brigade"
+                pcall(function()
+                    CommF:InvokeServer("BuyBoat", (isBrigade or choice == "GrandBrigade") and ("Pirate" .. choice) or choice)
+                end)
+                task.wait(3)
+            end
+            return
+        end
+
+        task.spawn(SetBoatNoclip, boat, true)
+        local seat = boat.VehicleSeat
+        if SE.tweenUntil then
+            local far = CFrame.new(-118834.515625, boat.WorldPivot.Y, 999920.0494155884)
+            if not hum.Sit then Fly(seat.CFrame) else TweenBoat(boat, far, 350) end
+            return
+        end
+
+        local dest = CFrame.new(654.3875732421875, boat.WorldPivot.Y, 6321.95947265625)
+        local rough = DetectRoughSea()
+        if rough then
+            task.wait(1)
+            roughOffset = roughOffset == 0 and 7000 or 0
+            Instance.new("IntValue", rough).Name = "Ignored"
+            task.wait(0.5)
+        end
+        if InSea3() then
+            local offset = SE.roughSea and roughOffset or 0
+            dest = SelectedZoneCF() * CFrame.new(0, boat.WorldPivot.Y, offset)
+        end
+
+        if (seat.Position - dest.Position).Magnitude > 200 then
+            local flat = CFrame.new(dest.Position.X, boat.WorldPivot.Y, dest.Position.Z)
+            if not hum.Sit then Fly(seat.CFrame) else TweenBoat(boat, flat, 350) end
+            return
+        end
+
+        -- Đã tới Zone: sửa tàu nếu bật
+        if SE.repair then
+            local bar
+            pcall(function() bar = lp.PlayerGui.Main.BottomHUDList.ShipHealthBar end)
+            if bar and bar.Visible then
+                local txt = (string.gsub(string.gsub(bar.TextLabel.Text, "Ship ", ""), ",", ""))
+                local parts = string.split(txt, "/")
+                if tonumber(parts[1]) and tonumber(parts[2]) and tonumber(parts[1]) < tonumber(parts[2]) then
+                    if lp:DistanceFromCharacter(boat.PrimaryPart.Position) < 20 then
+                        if not hum.Sit then
+                            local hammer = lp.Character:FindFirstChild("_RepairHammer")
+                            if hammer then
+                                if hammer:FindFirstChild("M1UP") then
+                                    hammer.M1UP:Destroy()
+                                elseif not hammer:GetAttribute("Repairing") then
+                                    hammer.M1Down:FireServer("Default")
+                                    task.wait(0.5)
+                                end
+                            else
+                                pcall(function()
+                                    RS.Remotes.SubclassNetwork.UseSubclass:InvokeServer({ Action = "RequestHammer" })
+                                end)
+                                task.wait(3)
+                            end
+                        else
+                            Fly(boat.PrimaryPart.CFrame * CFrame.new(0, 15, 0))
+                        end
+                    else
+                        Fly(boat.PrimaryPart.CFrame * CFrame.new(0, 15, 0))
+                    end
+                    return
+                end
+            end
+        end
+
+        if not stopOnly then
+            if not hum.Sit then Fly(seat.CFrame) end
+            local flat = CFrame.new(dest.Position.X, boat.WorldPivot.Y, dest.Position.Z)
+            if DetectSeaEvents(true) then
+                -- có sự kiện nhưng chưa vào đánh: bay lên cao 12 giây
+                local t0 = tick()
+                repeat
+                    task.wait()
+                    Fly(flat * CFrame.new(0, 2500, 0))
+                until tick() - t0 >= 12
+            elseif hum.Sit then
+                TweenBoat(boat, flat, 350)
+            end
+        end
+    end
+
+    -- ---------- AutoSeabeast (12593) ----------
+    local function SeaEventStep()
+        local picked = false
+        for name, on in pairs(SE.events) do
+            if on and name ~= "Only Farm Ship Brigade" then picked = true break end
+        end
+        if not picked then
+            WarnOnce("NoSeaEvent", "Chưa chọn sự kiện nào ở Sea Event > Select Sea Events.")
+            return
+        end
+
+        local target = DetectSeaEvents()
+        if not target then
+            env.PathSeaBeast, env.PathTerrorshark = false, false
+            BuyBoatAndTeleBoat()
+            return
+        end
+
+        StopBoatTween()
+        if target.Name == "Terrorshark" then env.PathTerrorshark = target end
+
+        repeat
+            task.wait()
+            TeleportSeaEvents(target)
+            local tHrp = target:FindFirstChild("HumanoidRootPart")
+
+            if target:FindFirstChildWhichIsA("Humanoid") then
+                if tHrp then
+                    if SE.dragonstorm then
+                        if SE.autoChangeSG then LoadGunIfNeeded("Dragonstorm") end
+                        EquipTool(NameWeapon("Gun"))
+                        SpamDragonstorm(tHrp)
+                        if lp:DistanceFromCharacter(tHrp.Position) < 400 then UseSkillGun() end
+                    elseif SE.fruitM1 then
+                        local fruit = NameWeapon("Blox Fruit")
+                        EquipTool(fruit)
+                        if fruit and lp.Character and lp.Character:FindFirstChild(fruit.Name)
+                            and lp.Character[fruit.Name]:FindFirstChild("LeftClickRemote") then
+                            UseFruitM1(target)
+                        end
+                    else
+                        ClickM1(target, true)
+                    end
+                end
+            else
+                local part = tHrp or target:FindFirstChild("Engine")
+                if part then
+                    local myHrp = GetHrp()
+                    if target.Name == "SeaBeast1" then
+                        env.PathSeaBeast = target
+                        SetAim(CFrame.new(part.Position.X, 40, part.Position.Z))
+                    elseif myHrp then
+                        SetAim(CFrame.new(myHrp.Position.X, -58, myHrp.Position.Z))
+                    end
+
+                    if SE.dragonstorm and target.Name ~= "SeaBeast1" then
+                        if SE.autoChangeSG then LoadGunIfNeeded("Dragonstorm") end
+                        EquipTool(NameWeapon("Gun"))
+                        SpamDragonstorm(part)
+                        if lp:DistanceFromCharacter(part.Position) < 400 then UseSkillGun() end
+                    elseif SE.skullGuitar then
+                        if SE.autoChangeSG then LoadGunIfNeeded("Skull Guitar") end
+                        EquipTool(NameWeapon("Gun"))
+                        SpamSkullGuitar(part)
+                        if lp:DistanceFromCharacter(part.Position) < 400 then UseSkillGun() end
+                    elseif SE.autoChangeBoat and target:FindFirstChild("Health") and target.Health.Value > 0
+                        and target:FindFirstChild("Engine") then
+                        LoadGunIfNeeded("Dragonstorm")
+                        EquipTool(NameWeapon("Gun"))
+                        SpamDragonstorm(part)
+                        if lp:DistanceFromCharacter(part.Position) < 400 then UseSkillGun() end
+                    elseif SE.fruitM1 then
+                        local fruit = NameWeapon("Blox Fruit")
+                        EquipTool(fruit)
+                        if fruit and lp.Character and lp.Character:FindFirstChild(fruit.Name)
+                            and lp.Character[fruit.Name]:FindFirstChild("LeftClickRemote") then
+                            if target.Name == "SeaBeast1" then
+                                UseFruitM1(target)
+                            else
+                                FruitShootAt((part.CFrame * CFrame.new(0, -35, 0)).Position)
+                            end
+                        end
+                    elseif lp:DistanceFromCharacter(part.Position) < 400 then
+                        AutoUseSkillSeabeast()
+                    end
+                end
+            end
+        until not target or not target.Parent or not SE.auto
+            or (target:FindFirstChild("Health") and target.Health.Value == 0)
+            or (target:FindFirstChildWhichIsA("Humanoid") and target:FindFirstChildWhichIsA("Humanoid").Health == 0)
+    end
+
+    -- ---------- Né skill ----------
+    -- Terrorshark (12000-12020): SharkSplash / ChargeUp xuất hiện trong 20 studs của cá thì bay lên 200 studs
+    local origin = Workspace:FindFirstChild("_WorldOrigin")
+    if origin then
+        origin.ChildAdded:Connect(function(part)
+            if not (SE.auto and SE.dodgeShark and env.PathTerrorshark) then return end
+            local ts = env.PathTerrorshark
+            local tHrp = ts and ts.Parent and ts:FindFirstChild("HumanoidRootPart")
+            if part:IsA("Part") and (part.Name == "SharkSplash" or part.Name == "ChargeUp") and tHrp
+                and (tHrp.Position - part.Position).Magnitude < 20 then
+                dodge.ready = true
+                local t0 = tick()
+                repeat task.wait(0.2) until not part or not part.Parent or tick() - t0 > 14
+                if tick() - t0 < 1 then task.wait(2.5) end
+                dodge.ready = false
+            end
+        end)
+    end
+
+    -- Seabeast (12008-12067): animation Kamehameha / waterbeam thì nâng thêm 600 studs
+    local animConn = nil
+    local function WatchBeastAnimations(beast)
+        local hum = beast:FindFirstChildWhichIsA("Humanoid")
+        if not hum then return end
+        animConn = hum.AnimationPlayed:Connect(function(track)
+            local id = tostring(track.Animation.AnimationId)
+            if not table.find(DODGE_ANIMS, id) then return end
+            dodge.beastY = 0
+            task.wait(id == "rbxassetid://8708222556" and 0.7 or 1.9)
+            local t0 = tick()
+            dodge.beastY = 600
+            repeat task.wait() until not track.IsPlaying or tick() - t0 >= 10
+            dodge.beastY = 0
+        end)
+    end
+    local beastDodgeRunning = false
+    local function BeastDodgeLoop()
+        if beastDodgeRunning then return end
+        beastDodgeRunning = true
+        task.spawn(function()
+            while SE.dodgeBeast and not Window.Destroyed do
+                task.wait(0.15)
+                pcall(function()
+                    local beast = env.PathSeaBeast
+                    if beast then
+                        WatchBeastAnimations(beast)
+                        repeat task.wait(0.1)
+                        until not beast or not beast.Parent or env.PathSeaBeast ~= beast or not SE.dodgeBeast
+                        if animConn then animConn:Disconnect() animConn = nil end
+                    end
+                end)
+            end
+            beastDodgeRunning = false
+        end)
+    end
+
+    -- =====================================================
+    -- GIAO DIỆN
+    -- =====================================================
+    local function AddToggle(section, name, desc, callback)
+        local ctl = section:CreateToggle({ Name = name, Desc = desc, Default = false, Callback = callback })
+        if desc then section:CreateLabel({ Name = "   " .. desc }) end
+        return ctl
+    end
+
+    -- Hộp chọn nhiều; thư viện cũ không có thì rơi về các công tắc riêng
+    local function AddMulti(section, name, options, onChange)
+        if type(section.CreateMultiSelectionBox) == "function" then
+            section:CreateMultiSelectionBox({
+                Name = name, Options = options, Height = 150,
+                Callback = function(list)
+                    local set = {}
+                    for _, o in ipairs(list) do set[o] = true end
+                    onChange(set)
+                end,
+            })
+            return
+        end
+        local set = {}
+        for _, o in ipairs(options) do
+            section:CreateToggle({
+                Name = name .. ": " .. o, Default = false,
+                Callback = function(on) set[o] = on == true or nil onChange(set) end,
+            })
+        end
+    end
+
+    local SettingSection = SeaEventTab:CreateSection("Setting")
+
+    SettingSection:CreateSelectionBox({
+        Name = "Select Zone", Options = { "Zone 1", "Zone 2", "Zone 3", "Zone 4", "Zone 5", "Zone 6" },
+        Placeholder = "Select Zone", Height = 140,
+        Callback = function(o) if o then SE.zone = o end end,
+    })
+    AddMulti(SettingSection, "Select Sea Events",
+        { "SeaBeast", "Ship", "Shark", "Terrorshark", "Piranha", "Only Farm Ship Brigade" },
+        function(set) SE.events = set end)
+    SettingSection:CreateSelectionBox({
+        Name = "Select Boat", Options = { "Beast Hunter", "Guardian", "Lantern", "Seleigh", "Brigade", "GrandBrigade" },
+        Placeholder = "Select Boat", Height = 140,
+        Callback = function(o) SE.boat = o end,
+    })
+    AddMulti(SettingSection, "Select Weapons Use Skill",
+        { "Melee", "Sword", "Gun", "Blox Fruit" },
+        function(set) SE.weapons = set end)
+
+    AddToggle(SettingSection, "Use Dragonstorm For Sea Event", "Only Farm Boat and Fish and TerrorShark",
+        function(on) SE.dragonstorm = on == true end)
+    AddToggle(SettingSection, "Use Click M1 Skull Guitar For Sea Event", "Only Farm Boat and Seabeast",
+        function(on) SE.skullGuitar = on == true end)
+    AddToggle(SettingSection, "Auto Change Dragonstorm With Skull Guitar",
+        "When Kill Boat and Fish and TerrorShark use Dragonstorm. Kill Seabeast use Seabeast",
+        function(on) SE.autoChangeSG = on == true end)
+    AddToggle(SettingSection, "Auto Change Dragonstorm When Kill Boat", nil,
+        function(on) SE.autoChangeBoat = on == true end)
+    AddToggle(SettingSection, "Use Click M1 Fruit For Sea Event", nil,
+        function(on) SE.fruitM1 = on == true end)
+    AddToggle(SettingSection, "Reset Character Buy Boat", "if u spawn in tiki it will reset for buy boat",
+        function(on) SE.resetBuyBoat = on == true end)
+    AddToggle(SettingSection, "Auto Dodge Skill Terrorshark", nil,
+        function(on) SE.dodgeShark = on == true end)
+    AddToggle(SettingSection, "Auto Dodge Skill Seabeast", "Dodge Only Skill Kameha and waterbeam",
+        function(on)
+            SE.dodgeBeast = on == true
+            if SE.dodgeBeast then BeastDodgeLoop() else dodge.beastY = 0 end
+        end)
+    AddToggle(SettingSection, "Teleport Boat Other CFrame if Rough Sea", nil,
+        function(on) SE.roughSea = on == true end)
+    AddToggle(SettingSection, "Tween Until Have Sea Event",
+        "When there's a sea event, it will stop to fight, and after finishing the fight, it will continue tweening",
+        function(on) SE.tweenUntil = on == true end)
+    AddToggle(SettingSection, "Will Back When over 10km", nil,
+        function(on) SE.backOver10km = on == true end)
+
+    -- ---------- Farming ----------
+    local FarmingSection = SeaEventTab:CreateSection("Farming")
+
+    local function PlayerNames()
+        local list = {}
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= lp then table.insert(list, p.Name) end
+        end
+        table.sort(list)
+        return list
+    end
+
+    local function BuildFriendBox()
+        return FarmingSection:CreateSelectionBox({
+            Name = "Select Friend", Options = PlayerNames(), Placeholder = "Select Friend", Height = 130,
+            Callback = function(o) SE.friend = o end,
+        })
+    end
+    BuildFriendBox()
+
+    -- Tìm khung "SelectionBox" theo tiêu đề để thay bằng danh sách mới
+    local function FindBoxHolder(title)
+        local roots = {}
+        pcall(function() if gethui then table.insert(roots, gethui()) end end)
+        table.insert(roots, CoreGui)
+        table.insert(roots, lp:FindFirstChildOfClass("PlayerGui"))
+        for _, root in ipairs(roots) do
+            for _, d in ipairs(root:GetDescendants()) do
+                if d.Name == "SelectionBox" and d:IsA("Frame") then
+                    local header = d:FindFirstChild("SelectionHeader")
+                    if header then
+                        for _, t in ipairs(header:GetDescendants()) do
+                            if t:IsA("TextLabel") and string.find(t.Text, title, 1, true) then return d end
+                        end
+                    end
+                end
+            end
+        end
+        return nil
+    end
+
+    local function AddButton(section, name, callback)
+        local function run()
+            local ok, err = pcall(callback)
+            if not ok then SeaNotify(name .. ": lỗi " .. tostring(err)) end
+        end
+        local made = false
+        if type(section.CreateActionButton) == "function" then
+            made = pcall(function()
+                section:CreateActionButton({
+                    Name = name, Callback = run,
+                    Height = 36, ButtonWidth = 88, ButtonHeight = 26, TextSize = 11,
+                })
+            end)
+        end
+        if not made then section:CreateButton({ Name = name, Callback = run }) end
+    end
+
+    AddButton(FarmingSection, "Refresh Player", function()
+        local old = FindBoxHolder("Select Friend")
+        if not old then
+            SeaNotify("Không tìm thấy khung Select Friend để làm mới. Người chơi hiện có: " .. #PlayerNames())
+            return
+        end
+        local order = old.LayoutOrder
+        old.Name = "SelectionBoxOld"
+        BuildFriendBox()
+        local new = FindBoxHolder("Select Friend")
+        if new then new.LayoutOrder = order end
+        old:Destroy()
+    end)
+
+    AddToggle(FarmingSection, "Auto Sea Event With Friend", nil,
+        function(on) SE.withFriend = on == true end)
+    AddToggle(FarmingSection, "Auto Repair Ur Ship", nil,
+        function(on) SE.repair = on == true end)
+
+    local autoRunning = false
+    AddToggle(FarmingSection, "Auto Sea Event", nil, function(on)
+        SE.auto = on == true
+        if SE.auto then
+            if autoRunning then return end
+            autoRunning = true
+            task.spawn(function()
+                while SE.auto and not Window.Destroyed do
+                    task.wait()
+                    local ok, err = pcall(SeaEventStep)
+                    if not ok then warn("[Sea Event] " .. tostring(err)) task.wait(0.5) end
+                end
+                autoRunning = false
+            end)
+        else
+            StopBoatTween()
+            pcall(CancelFlight)
+        end
+    end)
+
+    -- DistanceFindLeviathan (12789): khoảng cách tới đảo gần nhất, đơn vị 10 studs
+    local DangerDistance = nil
+    if InSea3() then pcall(function() DangerDistance = require(RS.DangerDistance) end) end
+    local function DistanceToNearestIsland()
+        local hrp = GetHrp()
+        if not DangerDistance or not hrp then return 0 end
+        local ok, d = pcall(function()
+            local npc = DangerDistance:GetNearestNPC(hrp.Position, 2600)[1]
+            return math.floor((DangerDistance:GetDistance(npc) - hrp.Position).Magnitude / 10)
+        end)
+        return ok and d or 0
+    end
+
+    -- Auto Find Mirage (12796-12880)
+    local mirageRunning = false
+    local mirageToggle
+    local function MirageStep()
+        if Workspace.Map:FindFirstChild("MysticIsland") then
+            StopAllBoatTweens()
+            SeaNotify("Mirage Island Spawned")
+            pcall(function() mirageToggle:Set(false) end)
+            SE.findMirage = false
+            task.wait(5)
+            return
+        end
+
+        local boat = CheckBoat()
+        local hrp, hum = GetHrp(), GetHum()
+        if not hrp or not hum then return end
+
+        if not boat or lp:DistanceFromCharacter(boat.VehicleSeat.Position) >= 4000 then
+            if (TIKI_SPOT.Position - hrp.Position).Magnitude > 8 then
+                if (TIKI_SPOT.Position - hrp.Position).Magnitude > 1000 and lp.Data.LastSpawnPoint.Value == "Tiki" then
+                    hum.Health = 0
+                    return
+                end
+                Fly(TIKI_SPOT)
+            else
+                pcall(function() CommF:InvokeServer("BuyBoat", "PirateBrigade") end)
+                task.wait(3)
+            end
+        elseif hum.Sit then
+            local farTarget  = CFrame.new(-118834.515625, 160, -78.9505844116211) * CFrame.new(0, 0, 99999999)
+            local backTarget = CFrame.new(-32975.9921875, 160, 25963.7109375)
+            local goingBack = SE.backOver10km and DistanceToNearestIsland() >= 12000
+            repeat
+                task.wait(0.5)
+                SetBoatNoclip(boat, true)
+                if SE.backOver10km then
+                    local d = DistanceToNearestIsland()
+                    if d >= 10000 then goingBack = true elseif d <= 4800 then goingBack = false end
+                    if goingBack then ManageTween(boat.VehicleSeat, backTarget, 350, "TweenBoatBack") end
+                end
+                if not goingBack or not SE.backOver10km then
+                    ManageTween(boat.VehicleSeat, farTarget, 350, "TweenBoat")
+                end
+            until not SE.findMirage or not IsSitting() or Workspace.Map:FindFirstChild("MysticIsland")
+            StopAllBoatTweens()
+        else
+            StopAllBoatTweens()
+            Fly(boat.VehicleSeat.CFrame)
+        end
+    end
+
+    mirageToggle = AddToggle(FarmingSection, "Auto Find Mirage", nil, function(on)
+        SE.findMirage = on == true
+        if SE.findMirage then
+            if mirageRunning then return end
+            mirageRunning = true
+            task.spawn(function()
+                while SE.findMirage and not Window.Destroyed do
+                    task.wait(0.1)
+                    pcall(MirageStep)
+                end
+                mirageRunning = false
+            end)
+        else
+            StopAllBoatTweens()
+            pcall(CancelFlight)
+        end
+    end)
+end
+
+
+
 
 -- STARTUP
 task.delay(0.8, function()
