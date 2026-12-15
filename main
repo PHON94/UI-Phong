@@ -11,13 +11,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-    OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {1, 1, 1, 1, 1, 1},
-    TabBatchDelay       = 10,
-    TabRevealStagger    = 10,
 })
 
 -- SERVICES
@@ -4695,9 +4688,8 @@ end
 --   Farming    12721-12882  Select Friend, Refresh Player, Auto Sea Event (With Friend), Auto Repair, Auto Find Mirage
 --   Phụ        9554-9625 (checkboat, TeleportSeaEvents, DecectPartRoughSea), 6172-6264 (SpamGun*), 6310-6330
 -- Bỏ qua (banana có, ảnh không có):
---   * Kitsune Event, Leviathan Event, Boat Setting (Fly Boat, tốc độ thuyền) ở các section sau của tab banana.
+--   * Kitsune Event, Leviathan Event ở các section sau của tab banana.
 --   * SpinBoat (hàm không được gọi ở đâu), UsedualFlock, StackFarmOther, Webhook Find Mirage, Hop server.
---   * Tốc độ thuyền cố định 350 (banana đọc từ slider "Value Speed Tween Boat" trong Boat Setting).
 -- Khác bản gốc:
 --   * Bay bằng BnnToTarget; dodge (ReadyToDodge) cộng 200 studs Y ngay trong hàm bay của tab này.
 --   * Bấm skill dùng SkillApi của hub (tab Hold and Select Skill) thay cho CheckCDSkillTransformation + holdskill.
@@ -4718,6 +4710,7 @@ do
         fruitM1 = false, resetBuyBoat = false, dodgeShark = false, dodgeBeast = false,
         roughSea = false, tweenUntil = false, backOver10km = false,
         friend = nil, withFriend = false, repair = false, auto = false, findMirage = false,
+        flyBoat = false, changeSpeed = false, boatSpeed = 200, tweenSpeed = 350, flySpeed = 3,
     }
 
     local ZONES = {
@@ -4962,7 +4955,7 @@ do
 
     local function TweenBoat(boat, cf, speed)
         if not (boat and boat:FindFirstChild("VehicleSeat")) then return nil end
-        return ManageTween(boat.VehicleSeat, cf, speed or 350, "TweenBoat")
+        return ManageTween(boat.VehicleSeat, cf, speed or SE.tweenSpeed, "TweenBoat")
     end
 
     -- hàm y() (12236): huỷ tween thuyền
@@ -5244,7 +5237,7 @@ do
         local seat = boat.VehicleSeat
         if SE.tweenUntil then
             local far = CFrame.new(-118834.515625, boat.WorldPivot.Y, 999920.0494155884)
-            if not hum.Sit then Fly(seat.CFrame) else TweenBoat(boat, far, 350) end
+            if not hum.Sit then Fly(seat.CFrame) else TweenBoat(boat, far, SE.tweenSpeed) end
             return
         end
 
@@ -5263,7 +5256,7 @@ do
 
         if (seat.Position - dest.Position).Magnitude > 200 then
             local flat = CFrame.new(dest.Position.X, boat.WorldPivot.Y, dest.Position.Z)
-            if not hum.Sit then Fly(seat.CFrame) else TweenBoat(boat, flat, 350) end
+            if not hum.Sit then Fly(seat.CFrame) else TweenBoat(boat, flat, SE.tweenSpeed) end
             return
         end
 
@@ -5313,7 +5306,7 @@ do
                     Fly(flat * CFrame.new(0, 2500, 0))
                 until tick() - t0 >= 12
             elseif hum.Sit then
-                TweenBoat(boat, flat, 350)
+                TweenBoat(boat, flat, SE.tweenSpeed)
             end
         end
     end
@@ -5692,10 +5685,10 @@ do
                 if SE.backOver10km then
                     local d = DistanceToNearestIsland()
                     if d >= 10000 then goingBack = true elseif d <= 4800 then goingBack = false end
-                    if goingBack then ManageTween(boat.VehicleSeat, backTarget, 350, "TweenBoatBack") end
+                    if goingBack then ManageTween(boat.VehicleSeat, backTarget, SE.tweenSpeed, "TweenBoatBack") end
                 end
                 if not goingBack or not SE.backOver10km then
-                    ManageTween(boat.VehicleSeat, farTarget, 350, "TweenBoat")
+                    ManageTween(boat.VehicleSeat, farTarget, SE.tweenSpeed, "TweenBoat")
                 end
             until not SE.findMirage or not IsSitting() or Workspace.Map:FindFirstChild("MysticIsland")
             StopAllBoatTweens()
@@ -5722,6 +5715,93 @@ do
             pcall(CancelFlight)
         end
     end)
+
+    -- ---------- Boat Setting (banana 14129-14460) ----------
+    local BoatSection = SeaEventTab:CreateSection("Boat Setting")
+    local UIS = game:GetService("UserInputService")
+
+    -- Fly Boat: bay khi đang ngồi trên thuyền. WASD/joystick đi theo camera, E lên, Q xuống.
+    local flyRunning = false
+    local function FlyBoatLoop()
+        if flyRunning then return end
+        flyRunning = true
+        while SE.flyBoat and not Window.Destroyed do
+            local hum = GetHum()
+            local boat = CheckBoat()
+            local seat = boat and boat:FindFirstChild("VehicleSeat")
+            if hum and hum.Sit and seat then
+                local bv = Instance.new("BodyVelocity")
+                bv.MaxForce = Vector3.new(9e9, 9e9, 9e9)
+                bv.Velocity = Vector3.zero
+                bv.Parent = seat
+                local conn = RunService.Heartbeat:Connect(function()
+                    local cam = Workspace.CurrentCamera
+                    if not cam then return end
+                    local move = hum.MoveDirection
+                    local spd = math.max(SE.flySpeed, 0) * 50
+                    local vel = move * spd
+                    local flat = Vector3.new(cam.CFrame.LookVector.X, 0, cam.CFrame.LookVector.Z)
+                    if flat.Magnitude > 0.01 and move.Magnitude > 0.01 then
+                        local fwd = move:Dot(flat.Unit)
+                        vel = vel + Vector3.new(0, cam.CFrame.LookVector.Y * fwd * spd, 0)
+                    end
+                    if UIS:IsKeyDown(Enum.KeyCode.E) then vel = vel + Vector3.new(0, spd, 0) end
+                    if UIS:IsKeyDown(Enum.KeyCode.Q) then vel = vel - Vector3.new(0, spd, 0) end
+                    bv.Velocity = vel
+                end)
+                repeat task.wait() until not SE.flyBoat or Window.Destroyed or not hum.Sit or not bv.Parent
+                conn:Disconnect()
+                pcall(function() bv:Destroy() end)
+            else
+                task.wait(0.1)
+            end
+        end
+        flyRunning = false
+    end
+
+    AddToggle(BoatSection, "Fly Boat", nil, function(on)
+        SE.flyBoat = on == true
+        if SE.flyBoat then task.spawn(FlyBoatLoop) end
+    end)
+
+    BoatSection:CreateSlider({
+        Name = "Value Speed Boat", Min = 0, Max = 500, Default = SE.boatSpeed,
+        Callback = function(v) SE.boatSpeed = tonumber(v) or 200 end,
+    })
+    BoatSection:CreateSlider({
+        Name = "Value Speed Tween Boat", Min = 50, Max = 2000, Default = SE.tweenSpeed,
+        Callback = function(v)
+            SE.tweenSpeed = math.max(tonumber(v) or 350, 1)
+            pcall(function()
+                local cur = env.TweenBoat
+                if type(cur) == "table" and cur.Speed then cur.Speed = SE.tweenSpeed end
+            end)
+        end,
+    })
+    BoatSection:CreateSlider({
+        Name = "Value Speed Fly Boat", Min = 0, Max = 10, Default = SE.flySpeed,
+        Callback = function(v) SE.flySpeed = tonumber(v) or 3 end,
+    })
+
+    local speedRunning = false
+    AddToggle(BoatSection, "Change Speed Boat", nil, function(on)
+        SE.changeSpeed = on == true
+        if SE.changeSpeed and not speedRunning then
+            speedRunning = true
+            task.spawn(function()
+                while SE.changeSpeed and not Window.Destroyed do
+                    task.wait(0.3)
+                    pcall(function()
+                        local boat = CheckBoat()
+                        local seat = boat and boat:FindFirstChild("VehicleSeat")
+                        if seat and seat.MaxSpeed + 1 < SE.boatSpeed then seat.MaxSpeed = SE.boatSpeed end
+                    end)
+                end
+                speedRunning = false
+            end)
+        end
+    end)
+
 end
 
 
