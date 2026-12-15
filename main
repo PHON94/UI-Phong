@@ -4712,6 +4712,8 @@ do
         roughSea = false, tweenUntil = false, backOver10km = false,
         friend = nil, withFriend = false, repair = false, auto = false, findMirage = false,
         flyBoat = false, changeSpeed = false, boatSpeed = 200, tweenSpeed = 350, flySpeed = 3,
+        -- giá trị cố định áp mỗi khi bật Auto Sea Event (mặc định của cả Banana lẫn Vxeze). Muốn đổi thì sửa ở đây.
+        preset = { boatSpeed = 200, tweenSpeed = 350, flySpeed = 3 },
     }
 
     local ZONES = {
@@ -4833,7 +4835,14 @@ do
 
     -- manageTween (12108-12229)
     local env = getgenv()
-    local BoatSpeed = type(env.BoatSpeed) == "table" and env.BoatSpeed or { cap = 100, ceiling = math.huge, nextRaise = 0 }
+    -- Governor tốc độ thuyền. Bản cũ khởi động cap = 100 và chỉ tăng 8% mỗi >=1s, ceiling chỉ giảm không bao giờ hồi
+    -- (lại còn giữ trong getgenv qua các lần load) nên thuyền bị kẹt ở tốc độ rất thấp. Bản mới:
+    --   * bắt đầu full tốc độ, chỉ hạ khi bị server kéo lại thật
+    --   * hạ vừa phải, có sàn BoatSpeed.minSpeed
+    --   * tăng lại nhanh (x1.2 mỗi >=0.35s) và ceiling tự nới ra sau BoatSpeed.quiet giây không bị kéo
+    --   * reset sạch mỗi lần load
+    -- (hằng số gom vào bảng này: hub sát giới hạn 200 biến local, không thêm local mới ở đây)
+    local BoatSpeed = { cap = math.huge, ceiling = math.huge, nextRaise = 0, lastPull = 0, minSpeed = 120, quiet = 6 }
     env.BoatSpeed = BoatSpeed
     local BOAT_EPS = 5
     local boatTweens = setmetatable({}, { __mode = "k" })
@@ -4869,6 +4878,10 @@ do
         if cur then cur:Cancel() end
         local old = env[key]
         if old then pcall(function() old:Cancel() end) end
+
+        if tick() - BoatSpeed.lastPull > BoatSpeed.quiet then
+            BoatSpeed.cap, BoatSpeed.ceiling = math.huge, math.huge
+        end
 
         local tw = { PlaybackState = Enum.PlaybackState.Playing, Speed = speed, Target = targetCF, TweenKey = key }
         local cancelled, paused, finished = false, false, false
@@ -4919,21 +4932,32 @@ do
                         finish(Enum.PlaybackState.Cancelled)
                         break
                     end
-                    local sp, tgt = math.min(tw.Speed, BoatSpeed.cap), tw.Target
+                    local now = tick()
+                    local sp, tgt = math.min(tw.Speed, BoatSpeed.cap, BoatSpeed.ceiling), tw.Target
                     local remaining, step = (tgt.Position - pos.Position).Magnitude, 0
                     step = sp * dt
                     if (seat.Position - pos.Position).Magnitude > math.max(20, step * 3) then
-                        -- bị server kéo lại: hạ trần tốc độ
-                        BoatSpeed.ceiling = sp * 0.9
-                        BoatSpeed.cap = math.max(sp * 0.7, 40)
-                        BoatSpeed.nextRaise = tick() + math.max(Ping() * 4, 1)
+                        -- bị server kéo lại: hạ tốc độ vừa phải, không tụt xuống dưới sàn
+                        local base = math.max(sp, BoatSpeed.minSpeed)
+                        BoatSpeed.ceiling = math.max(base * 0.92, BoatSpeed.minSpeed)
+                        BoatSpeed.cap = math.max(base * 0.8, BoatSpeed.minSpeed)
+                        BoatSpeed.nextRaise = now + 0.75
+                        BoatSpeed.lastPull = now
                         pos = seat.CFrame
-                        step = BoatSpeed.cap * dt
+                        step = math.min(BoatSpeed.cap, tw.Speed) * dt
                         remaining = (tgt.Position - pos.Position).Magnitude
-                    elseif remaining > step and BoatSpeed.cap <= tw.Speed and BoatSpeed.cap < BoatSpeed.ceiling
-                        and tick() >= BoatSpeed.nextRaise then
-                        BoatSpeed.cap = math.min(BoatSpeed.cap * 1.08, BoatSpeed.ceiling)
-                        BoatSpeed.nextRaise = tick() + math.max(Ping() * 4, 1)
+                    elseif remaining > step and now >= BoatSpeed.nextRaise then
+                        BoatSpeed.nextRaise = now + math.max(Ping() * 2, 0.35)
+                        if BoatSpeed.cap < math.min(BoatSpeed.ceiling, tw.Speed) then
+                            -- hồi tốc nhanh
+                            BoatSpeed.cap = math.min(BoatSpeed.cap * 1.2, BoatSpeed.ceiling)
+                        elseif BoatSpeed.ceiling < math.huge and now - BoatSpeed.lastPull > BoatSpeed.quiet then
+                            -- yên đủ lâu: nới trần để thử lên lại tốc độ chọn
+                            BoatSpeed.ceiling = BoatSpeed.ceiling * 1.15
+                            if BoatSpeed.ceiling >= tw.Speed then
+                                BoatSpeed.ceiling = math.huge
+                            end
+                        end
                     end
                     if remaining <= step or remaining <= BOAT_EPS then
                         pos = tgt
@@ -5619,6 +5643,30 @@ do
     AddToggle(FarmingSection, "Auto Sea Event", nil, function(on)
         SE.auto = on == true
         if SE.auto then
+            -- Áp cố định bộ tốc độ thuyền khi bật Auto Sea Event, không phụ thuộc slider có bị chạm hay chưa.
+            -- Vòng khoá bên dưới giữ nguyên các giá trị này suốt lúc auto chạy, và nâng MaxSpeed của ghế thuyền.
+            local P = SE.preset
+            SE.boatSpeed, SE.tweenSpeed, SE.flySpeed = P.boatSpeed, P.tweenSpeed, P.flySpeed
+            BoatSpeed.cap, BoatSpeed.ceiling, BoatSpeed.lastPull = math.huge, math.huge, 0
+            pcall(function()
+                local cur = env.TweenBoat
+                if type(cur) == "table" and cur.Speed then cur.Speed = SE.tweenSpeed end
+            end)
+            if not SE.speedLock then
+                SE.speedLock = true
+                task.spawn(function()
+                    while SE.auto and not Window.Destroyed do
+                        task.wait(0.3)
+                        pcall(function()
+                            SE.boatSpeed, SE.tweenSpeed, SE.flySpeed = P.boatSpeed, P.tweenSpeed, P.flySpeed
+                            local boat = CheckBoat()
+                            local seat = boat and boat:FindFirstChild("VehicleSeat")
+                            if seat and seat.MaxSpeed + 1 < SE.boatSpeed then seat.MaxSpeed = SE.boatSpeed end
+                        end)
+                    end
+                    SE.speedLock = false
+                end)
+            end
             if autoRunning then return end
             autoRunning = true
             task.spawn(function()
@@ -5721,36 +5769,49 @@ do
     local BoatSection = SeaEventTab:CreateSection("Boat Setting")
     local UIS = game:GetService("UserInputService")
 
-    -- Fly Boat: bay khi đang ngồi trên thuyền. WASD/joystick đi theo camera, E lên, Q xuống.
+    -- Fly Boat: đối chiếu với sFLY / StartFlying của Banana và Vxeze. Bản cũ lệch ở 3 chỗ:
+    --   1) BodyVelocity đặt trên ghế, đánh nhau với BodyVelocity có sẵn của thuyền; hai file source đặt trên HumanoidRootPart
+    --      (HRP hàn vào ghế nên kéo cả thuyền theo)
+    --   2) hướng đi lấy từ Humanoid.MoveDirection, mà khi ngồi VehicleSeat giá trị này luôn bằng 0 (input bị chuyển cho xe);
+    --      hai file source lấy từ ControlModule:GetMoveVector() nên hoạt động cả PC lẫn mobile
+    --   3) bản cũ đòi CheckBoat() tìm đúng thuyền của mình; hai file source chỉ cần đang ngồi (Humanoid.Sit)
+    -- Tốc độ = Value Speed Fly Boat * 50 (đúng công thức của source). E lên, Q xuống.
     local flyRunning = false
     local function FlyBoatLoop()
         if flyRunning then return end
         flyRunning = true
+        local cm
+        pcall(function()
+            local pm = lp.PlayerScripts:WaitForChild("PlayerModule", 5)
+            cm = require(pm:WaitForChild("ControlModule", 5))
+        end)
         while SE.flyBoat and not Window.Destroyed do
-            local hum = GetHum()
-            local boat = CheckBoat()
-            local seat = boat and boat:FindFirstChild("VehicleSeat")
-            if hum and hum.Sit and seat then
+            local hum, hrp = GetHum(), GetHrp()
+            if hum and hum.Sit and hrp then
                 local bv = Instance.new("BodyVelocity")
+                bv.Name = "PhongFlyBoat"
                 bv.MaxForce = Vector3.new(9e9, 9e9, 9e9)
                 bv.Velocity = Vector3.zero
-                bv.Parent = seat
-                local conn = RunService.Heartbeat:Connect(function()
+                bv.Parent = hrp
+                local conn = RunService.RenderStepped:Connect(function()
                     local cam = Workspace.CurrentCamera
                     if not cam then return end
-                    local move = hum.MoveDirection
-                    local spd = math.max(SE.flySpeed, 0) * 50
-                    local vel = move * spd
-                    local flat = Vector3.new(cam.CFrame.LookVector.X, 0, cam.CFrame.LookVector.Z)
-                    if flat.Magnitude > 0.01 and move.Magnitude > 0.01 then
-                        local fwd = move:Dot(flat.Unit)
-                        vel = vel + Vector3.new(0, cam.CFrame.LookVector.Y * fwd * spd, 0)
+                    local spd = math.max(tonumber(SE.flySpeed) or 3, 0) * 50
+                    local vel = Vector3.zero
+                    if cm then
+                        local ok, mv = pcall(cm.GetMoveVector, cm)
+                        if ok and typeof(mv) == "Vector3" then
+                            vel = cam.CFrame.RightVector * (mv.X * spd) - cam.CFrame.LookVector * (mv.Z * spd)
+                        end
                     end
-                    if UIS:IsKeyDown(Enum.KeyCode.E) then vel = vel + Vector3.new(0, spd, 0) end
-                    if UIS:IsKeyDown(Enum.KeyCode.Q) then vel = vel - Vector3.new(0, spd, 0) end
+                    if not UIS:GetFocusedTextBox() then
+                        if UIS:IsKeyDown(Enum.KeyCode.E) then vel = vel + Vector3.new(0, spd, 0) end
+                        if UIS:IsKeyDown(Enum.KeyCode.Q) then vel = vel - Vector3.new(0, spd, 0) end
+                    end
                     bv.Velocity = vel
                 end)
-                repeat task.wait() until not SE.flyBoat or Window.Destroyed or not hum.Sit or not bv.Parent
+                repeat task.wait() until not SE.flyBoat or Window.Destroyed or not hum.Sit
+                    or not bv.Parent or not hrp.Parent
                 conn:Disconnect()
                 pcall(function() bv:Destroy() end)
             else
