@@ -11,13 +11,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-    OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {2, 1, 2, 2, 1, 2},
-    TabBatchDelay       = 10,
-    TabRevealStagger    = 10,
 })
 
 -- SERVICES
@@ -2468,6 +2461,27 @@ local function BnnToTarget(P, precise)
     AddFloatForce(hrp)
     getgenv().noclip = true
 
+    -- Setting Farm (toTarget của banana): Teleport Y khi máu thấp (cờ G) và né skill quái (ReadyToDodge)
+    --   máu < "% Health Player" → bay lên Distance Teleport Y, máu > 80% thì quay lại; né skill → cộng 200 studs Y
+    local SF = getgenv().PhongSF
+    if SF then
+        if SF.teleportY then
+            local ratio = hum.Health / math.max(hum.MaxHealth, 1)
+            if ratio < (tonumber(SF.hpPct) or 40) / 100 then
+                SF.lowHP = true
+            elseif ratio > 0.8 then
+                SF.lowHP = false
+            end
+        else
+            SF.lowHP = false
+        end
+        if getgenv().ReadyToDodge then
+            P = P * CFrame.new(0, 200, 0)
+        elseif SF.lowHP then
+            P = P * CFrame.new(0, tonumber(SF.distY) or 800, 0)
+        end
+    end
+
     -- Gần đích thì snap thẳng (file gốc: ngưỡng 50, hoặc 8 khi precise)
     if (P.Position - hrp.Position).Magnitude < (precise and 8 or 50) then
         CancelFlightOnly()
@@ -2487,6 +2501,220 @@ local function BnnToTarget(P, precise)
         return
     end
     PlayToTarget(hrp, P, nil)
+end
+
+-- =====================================================
+-- SETTING FARM bổ sung — port từ tab "Setting Farm" của banana (DevxBananaCat line 6498-6780)
+-- Toàn bộ nằm trong do-block và dùng bảng getgenv().PhongSF để không thêm biến local (hub sát giới hạn 200).
+-- Đã có sẵn ở hub, không thêm lại: Select Weapon, Attack No Animation, Auto Click, Bring Mob, Bring Mob Count,
+--   Time Hop Server (nằm ở tab Status).
+-- Chưa port (hub chưa có tính năng mà các setting này điều khiển):
+--   Kill Aura Only Raid And Volcano + Time Delay Kill (chỉ dùng trong farm Raid và Volcano của banana),
+--   Use Portal Teleport + Reset Teleport [Beta] (nằm sâu trong toTarget/TweenBypass của banana).
+-- =====================================================
+do
+    local SF = getgenv().PhongSF or {}
+    getgenv().PhongSF = SF
+    SF.run = SF.run or {}
+    if SF.teleportY == nil then SF.teleportY = false end
+    SF.hpPct = SF.hpPct or 40
+    SF.distY = SF.distY or 800
+    SF.lowHP = false
+
+    -- chạy fn mỗi `interval` giây khi SF[key] còn bật; token SF.run[key] chặn tạo trùng vòng lặp
+    local function Run(key, on, interval, fn)
+        SF[key] = on == true
+        if not SF[key] or SF.run[key] then return end
+        SF.run[key] = true
+        task.spawn(function()
+            while SF[key] and not Window.Destroyed do
+                pcall(fn)
+                task.wait(interval)
+            end
+            SF.run[key] = nil
+        end)
+    end
+
+    local function HasChild(name)
+        local char, bp = lp.Character, lp:FindFirstChildOfClass("Backpack")
+        return (char and char:FindFirstChild(name)) or (bp and bp:FindFirstChild(name))
+    end
+
+    local function NearestEnemy(range)
+        local enemies = workspace:FindFirstChild("Enemies")
+        local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+        if not enemies or not hrp then return nil end
+        local best, bestDist = nil, range
+        for _, m in ipairs(enemies:GetChildren()) do
+            local h, r = m:FindFirstChildOfClass("Humanoid"), m:FindFirstChild("HumanoidRootPart")
+            if h and r and h.Health > 0 then
+                local d = (r.Position - hrp.Position).Magnitude
+                if d < bestDist then best, bestDist = m, d end
+            end
+        end
+        return best
+    end
+
+    -- ---------- Buff tự bật ----------
+    local BuffSection = SettingFarmTab:CreateSection("Auto Turn On")
+
+    BuffSection:CreateToggle({
+        Name = "Auto Turn On Buso", Default = true,
+        Callback = function(on)
+            Run("buso", on, 1, function()
+                local char = lp.Character
+                if not char then return end
+                local hasLayer = false
+                for _, c in ipairs(char:GetChildren()) do
+                    if string.match(c.Name, "_BusoLayer1") then hasLayer = true break end
+                end
+                if not hasLayer and not char:FindFirstChild("HasBuso") then
+                    CommF:InvokeServer("Buso")
+                    task.wait(2)
+                end
+            end)
+        end,
+    })
+
+    BuffSection:CreateToggle({
+        Name = "Auto Turn On Observation", Default = false,
+        Callback = function(on)
+            Run("observation", on, 1, function()
+                local blur = game:GetService("Lighting"):FindFirstChild("Blur")
+                if blur and not blur.Enabled then
+                    VirtualInput:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+                    task.wait()
+                    VirtualInput:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+                    task.wait(3)
+                end
+            end)
+        end,
+    })
+
+    BuffSection:CreateToggle({
+        Name = "Auto Turn On V4", Default = false,
+        Callback = function(on)
+            Run("v4", on, 1, function()
+                local char = lp.Character
+                local energy = char and char:FindFirstChild("RaceEnergy")
+                local transformed = char and char:FindFirstChild("RaceTransformed")
+                if not energy or energy.Value < 1 or not transformed or transformed.Value then return end
+                local tool = lp.Backpack:FindFirstChild("Awakening") or char:FindFirstChild("Awakening")
+                if tool and tool:FindFirstChild("RemoteFunction") then
+                    tool.RemoteFunction:InvokeServer(true)
+                end
+            end)
+        end,
+    })
+
+    BuffSection:CreateToggle({
+        Name = "Auto Turn On V3", Default = false,
+        Callback = function(on)
+            Run("v3", on, 1, function()
+                game:GetService("ReplicatedStorage").Remotes.CommE:FireServer("ActivateAbility")
+                task.wait(2)
+            end)
+        end,
+    })
+
+    -- ---------- Kill Aura With DragonStorm ----------
+    local AuraSection = SettingFarmTab:CreateSection("Kill Aura")
+
+    AuraSection:CreateToggle({
+        Name = "Kill Aura With DragonStorm", Default = false,
+        Callback = function(on)
+            Run("dragonAura", on, 0.05, function()
+                local spam = getgenv().PhongSpamDragonstorm
+                if not spam or not (lp.Character and lp.Character:FindFirstChild("Dragonstorm")) then return end
+                local mob = NearestEnemy(150)
+                local part = mob and (mob.PrimaryPart or mob:FindFirstChild("HumanoidRootPart"))
+                if part then spam(part) end
+            end)
+        end,
+    })
+
+    -- ---------- An toàn ----------
+    local SafeSection = SettingFarmTab:CreateSection("Safety")
+
+    -- Né skill quái (banana line 6666-6694): quái trong tầm 250 studs tạo BodyGyro / BodyPosition /
+    -- KiBlastFireShort thì bật ReadyToDodge tới khi vật đó biến mất (tối đa 14s) → BnnToTarget cộng 200 studs Y
+    local dodgeConn
+    SafeSection:CreateToggle({
+        Name = "Auto Dodge Skill Mobs", Default = false,
+        Callback = function(on)
+            SF.dodge = on == true
+            if dodgeConn then dodgeConn:Disconnect() dodgeConn = nil end
+            if not SF.dodge then getgenv().ReadyToDodge = false SF.dodging = false return end
+            local enemies = workspace:WaitForChild("Enemies", 10)
+            if not enemies then return end
+            dodgeConn = enemies.DescendantAdded:Connect(function(obj)
+                if not SF.dodge or SF.dodging then return end
+                local n = obj.Name
+                if n ~= "BodyGyro" and n ~= "BodyPosition" and n ~= "KiBlastFireShort" then return end
+                local mob = obj.Parent and obj.Parent.Parent
+                if not mob or mob.Parent ~= enemies then return end
+                local root = mob:FindFirstChild("HumanoidRootPart")
+                if not root or lp:DistanceFromCharacter(root.Position) > 250 then return end
+                SF.dodging = true
+                getgenv().ReadyToDodge = true
+                local t0 = tick()
+                repeat task.wait() until not obj or not obj.Parent or tick() - t0 > 14
+                if tick() - t0 < 2 then task.wait(0.5) end
+                SF.dodging = false
+                getgenv().ReadyToDodge = false
+            end)
+        end,
+    })
+
+    SafeSection:CreateToggle({
+        Name = "Teleport Y if low health", Default = false,
+        Callback = function(on) SF.teleportY = on == true if not SF.teleportY then SF.lowHP = false end end,
+    })
+
+    SafeSection:CreateSlider({
+        Name = "% Health Player", Min = 0, Max = 100, Default = 40,
+        Callback = function(v) SF.hpPct = v end,
+    })
+
+    SafeSection:CreateSlider({
+        Name = "Distance Teleport Y", Min = 0, Max = 10000, Default = 800,
+        Callback = function(v) SF.distY = v end,
+    })
+
+    -- Tween Safe if have Items (banana line 6719-6746): cầm Fist of Darkness / God's Chalice thì bay về chỗ an toàn,
+    -- trừ khi đang đánh Darkbeard hoặc đang summon Darkbeard bằng Fist (đọc cờ Stack Farm qua getgenv().PhongST)
+    SafeSection:CreateToggle({
+        Name = "Tween Safe if have Items", Default = false,
+        Callback = function(on)
+            Run("tweenSafe", on, 0.25, function()
+                local ST = getgenv().PhongST or {}
+                local enemies = workspace:FindFirstChild("Enemies")
+                local dark = enemies and enemies:FindFirstChild("Darkbeard")
+                local dh = dark and dark:FindFirstChildOfClass("Humanoid")
+                if dh and dh.Health > 0 and ST.attackDark then return end
+                local hasFist = HasChild("Fist of Darkness")
+                if hasFist and ST.summonDark then return end
+                if hasFist or HasChild("God's Chalice") then
+                    if game.PlaceId == 4442272183 or game.PlaceId == 79091703265657 then
+                        BnnToTarget(CFrame.new(-385.250916, 73.0458984, 297.388397))
+                    else
+                        BnnToTarget(CFrame.new(-12463, 374, -7523))
+                    end
+                end
+            end)
+        end,
+    })
+
+    -- ---------- Tốc độ bay ----------
+    local TweenSection = SettingFarmTab:CreateSection("Speed Tween")
+
+    TweenSection:CreateSlider({
+        Name = "Speed Tween", Min = 50, Max = 1000, Default = getgenv().TweenSpeed or 190,
+        Callback = function(v) getgenv().TweenSpeed = math.max(50, v) end,
+    })
+    TweenSection:CreateLabel({
+        Name = "Banana khuyên 350 (mặc định hub là 190). Cao hơn thì nhanh hơn nhưng dễ bị server kéo lại.",
+    })
 end
 
 local function stopFarm()
@@ -5181,6 +5409,7 @@ do
             RS.Modules.Net:FindFirstChild("RE/ShootGunEvent"):FireServer(part.Position, { part })
         end)
     end
+    getgenv().PhongSpamDragonstorm = SpamDragonstorm -- Setting Farm: Kill Aura With DragonStorm dùng lại hàm này
 
     -- UseFruitM1Boat (6111): bắn vào một vị trí (tàu không có Humanoid)
     local function FruitShootAt(position)
@@ -6219,6 +6448,7 @@ do
         attackDough = false, summonDough = false, hopDough = false,
         attackDark = false, summonDark = false, hopDark = false,
     }
+    getgenv().PhongST = ST -- Setting Farm: Tween Safe if have Items đọc attackDark / summonDark
     local function AnyOn() for _, v in pairs(ST) do if v then return true end end return false end
 
     local function InSea(n) return table.find(SEA[n], game.PlaceId) ~= nil end
