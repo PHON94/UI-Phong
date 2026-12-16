@@ -57,13 +57,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-    OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {2, 1, 2, 2, 2, 2},
-    TabBatchDelay       = 10,
-    TabRevealStagger    = 10,
 })
 
 -- SERVICES
@@ -3484,8 +3477,11 @@ MasterySection:CreateToggle({
 --                                 (Human, Skypiea, Fishman, Mink, Ghoul, Cyborg), xong tự tắt
 --   PlayerTrial + vòng Kill (17199-17305)  Kill players When complete Trial
 --   AttackFunctionnhungSuperTrial (6049)   AOE không animation, có tính cả người chơi
--- Bỏ qua: Hop Server [Trial Or Pull Lever], Stack Train With Trial Race, Multi Trial / Select Players Multi
---   (hub chưa có danh sách chọn nhiều người), UsedualFlock, kiểm tra DetectNameAbility ở Auto Turn On V3.
+--   Race V4 (16369-16777)        No Frog, Teleport Acient Clock, Auto Buy Gear, Select Gear V4, Auto Choose Gears,
+--                                 Auto Finish Train Quest, Stack Train With Trial Race, Hop Server [Trial Or Pull Lever],
+--                                 Auto Pull Lever, Select Players Multi, Refresh Player, Multi Trial
+-- Bỏ qua: UsedualFlock, kiểm tra DetectNameAbility ở Auto Turn On V3.
+--   * Hop Server dùng đổi server ngẫu nhiên (banana SpecialHop hỏi dịch vụ riêng có Key để biết server có Mirage).
 -- Khác bản gốc:
 --   * Region3 đã bị Roblox bỏ → kiểm tra người chơi trong vùng Forcefield bằng PointToObjectSpace.
 --   * hasCooldownChanged của gốc dùng biến upvalue bị che nên so sánh sai; ở đây lưu giá trị cooldown
@@ -3509,6 +3505,13 @@ do
         onlyKen   = false,   -- Just Use Skill when Player Active Ken
     }
 
+    -- Trạng thái các mục Race V4 (logic ở khối "RACE V4" phía dưới)
+    local RV = {
+        gear = "Omega", stack = false, hop = false, multiTrial = false,
+        multiSet = {}, visited = {}, slotType = {}, strictSlots = false, lastErr = {}, st = { v = nil, at = 0 },
+        lastHop = 0, triedJobs = {}, hopToggle = nil, inv = nil, invAt = 0,
+    }
+
     local TRIAL_DOOR_CF = CFrame.new(28282.5703125, 14896.8505859375, 105.1042709350586)
     local TRIAL_NAMES = {
         "Trial of the Machine", "Trial of Speed", "Trial of Strength", "Trial of Water",
@@ -3521,7 +3524,7 @@ do
     local unsupportedWarned = false
 
     -- ---------- UI ----------
-    local TrialSection = V4Tab:CreateSection("Race V4 Trial")
+    local TrialSection = V4Tab:CreateSection("Race V4")
     local V4Status = TrialSection:CreateLabel({ Name = "Trial: ⚫ OFF" })
     local function SetStatus(text)
         pcall(function() V4Status:Set(text) end)
@@ -3931,6 +3934,20 @@ do
     -- AutoTrialV4 (17012-17197), một bước
     local function TrialStep()
         if IsDead() then return end
+        -- Stack Train: còn phải train thì để Auto Finish Train Quest chạy, chưa vào trial
+        if RV.finishTrain and RV.stack and RV.CheckGoTrain() then return end
+        if RV.hop then
+            local clock = Lighting.ClockTime
+            local moon = RV.CheckMoon()
+            if (moon == "Full Moon" and not (clock > 5 and clock < 12)) or moon == "Next Night" then
+                RV.hop = false
+                pcall(function() RV.hopToggle:Set(false) end)
+                task.wait(3)
+            else
+                RV.Hop()
+                return
+            end
+        end
         local temple = GetTemple()
 
         -- Cổng vào của vxeze (26788): chưa ở vùng Temple và không ở gần trial nào thì đi vào Temple.
@@ -3967,13 +3984,17 @@ do
                 if lp:DistanceFromCharacter(door.Position) > 8 then
                     BnnToTarget(door.CFrame)
                 end
+                if RV.multiTrial and RV.CheckMultiTeleDoor() and lp:DistanceFromCharacter(door.Position) <= 8 then
+                    PressKey(Enum.KeyCode.T)
+                    return
+                end
                 if V4.doorV3 and PlayersNearDoor(temple) then
                     PressKey(Enum.KeyCode.T)
                 end
             end
         elseif verifiedTrial then
             -- Trial vừa xong: tắt Auto Trial trừ khi đang bật Auto Reset Character
-            if not V4.resetChar then
+            if not RV.multiTrial and not V4.resetChar then
                 V4.trial = false
                 pcall(function() ToggleAutoTrial:Set(false) end)
                 SetStatus("Trial: ✅ Xong trial")
@@ -3983,6 +4004,627 @@ do
     end
 
     -- ---------- Công tắc trong tab ----------
+    -- =====================================================
+    -- RACE V4 (banana 16369-16777): No Frog … Multi Trial, đúng thứ tự banana
+    --   Auto Buy Gear / Auto Choose Gears / Auto Finish Train Quest dùng UpgradeRace + TempleClock của game
+    --   Auto Pull Lever cần Valkyrie Helm + Mirror Fractal; Hop dùng đổi server ngẫu nhiên (banana hỏi dịch vụ riêng)
+    -- =====================================================
+    do
+        local LOOPS = {}
+        function RV.Loop(key, on, interval, fn)
+            RV[key] = on == true
+            if not RV[key] or LOOPS[key] then return end
+            LOOPS[key] = true
+            task.spawn(function()
+                while RV[key] and not Window.Destroyed do
+                    local ok, err = pcall(fn)
+                    if not ok and RV.lastErr[key] ~= tostring(err) then
+                        RV.lastErr[key] = tostring(err)
+                        warn("[Race V4] " .. key .. ": " .. tostring(err))
+                    end
+                    task.wait(interval)
+                end
+                LOOPS[key] = nil
+            end)
+        end
+
+        function RV.Notify(text)
+            pcall(function() Window:Notify({ Title = "PhongdzHub", Content = text, Duration = 4 }) end)
+        end
+
+        -- ---------- Trạng thái Ancient One (CheckAcientOneStatus, cache 1s) ----------
+        function RV.RawStatus()
+            local char = lp.Character
+            if not char or not char:FindFirstChild("RaceTransformed") then
+                return "You have yet to achieve greatness"
+            end
+            local code, count, fragments = CommF:InvokeServer("UpgradeRace", "Check")
+            count = tonumber(count) or 0
+            if code == 1 or code == 3 then
+                return "Required Train More"
+            elseif code == 2 or code == 4 or code == 7 then
+                return "Can Buy Gear With " .. tostring(fragments) .. " Fragments"
+            elseif code == 5 then
+                return "You Are Done Your Race."
+            elseif code == 6 then
+                return "Upgrades completed: " .. tostring(count - 2) .. "/3, Need Trains More"
+            end
+            if code ~= 8 then
+                if code == 0 then return "Ready For Trial" end
+                return "You have yet to achieve greatness"
+            end
+            return "Remaining " .. tostring(10 - count) .. " training sessions."
+        end
+        function RV.Status()
+            if RV.st.v and tick() - RV.st.at < 1 then return RV.st.v end
+            RV.st.v = RV.RawStatus()
+            RV.st.at = tick()
+            return RV.st.v
+        end
+        function RV.CheckGoTrain()
+            local s = RV.Status()
+            return s == "Required Train More"
+                or string.find(s, "Upgrades completed", 1, true) ~= nil
+                or string.find(s, "training sessions.", 1, true) ~= nil
+                or string.find(s, "Can Buy Gear", 1, true) ~= nil
+        end
+        function RV.BuyGear()
+            if string.find(RV.Status(), "Can Buy Gear", 1, true) then
+                CommF:InvokeServer("UpgradeRace", "Buy")
+                RV.st.v = nil
+            end
+        end
+        function RV.TurnOnV4()
+            local char = lp.Character
+            local energy = char and char:FindFirstChild("RaceEnergy")
+            local transformed = char and char:FindFirstChild("RaceTransformed")
+            if not energy or energy.Value < 1 or not transformed or transformed.Value then return end
+            local tool = lp.Backpack:FindFirstChild("Awakening") or char:FindFirstChild("Awakening")
+            if tool then tool.RemoteFunction:InvokeServer(true) end
+        end
+
+        -- ---------- Chọn Gear (DetectGearUp / ChooseGearV4, banana 14455-14560) ----------
+        function RV.DetectGearUp(info)
+            local gui = lp.PlayerGui:FindFirstChild("TempleGui")
+            local holder = gui and gui:FindFirstChild("LocalScriptTemple")
+            local buttonsModule = holder and holder:FindFirstChild("Buttons")
+            if not buttonsModule then return nil end
+            local s = require(buttonsModule)
+            info = info or CommF:InvokeServer("TempleClock", "Check")
+            if type(info) ~= "table" or type(info.RaceDetails) ~= "table" then return nil end
+
+            local d = info.RaceDetails
+            local canPick = info.HadPoint == true
+            local unlocked = (tonumber(info.RaceLevel) or 0) >= 2
+            local function gearType(v) return v == "A" and "Alpha" or v == "B" and "Omega" or "Blank" end
+            local sum = (d.A or 0) + (d.B or 0)
+
+            s.Gear1.GearType = "Default"
+            s.Gear4.GearType = "Default"
+            s.Gear5.GearType = "Default"
+            s.Gear2.GearType = "Alpha"
+            s.Gear2.CanSelect = false
+            s.Gear3.CanSelect = false
+            s.Gear2.GearType = gearType(d.Gears and d.Gears[1])
+            s.Gear3.GearType = gearType(d.Gears and d.Gears[2])
+            s.Gear4.GearType = gearType(d.Gears and d.Gears[3])
+            s.Gear2.Unlocked = sum >= 0 and unlocked or false
+            s.Gear3.Unlocked = sum >= 1 and unlocked or false
+            s.Gear4.Unlocked = sum >= 2 and unlocked or false
+            s.Gear5.CanSelect = false
+            s.Gear5.Unlocked = false
+            if (d.C or 0) >= 1 then s.Gear5.Unlocked = true end
+            s.Gear1.Unlocked = true
+            if not unlocked then
+                s.Gear1.CanSelect = true
+                s.Gear1.GearType = "Blank"
+                canPick = true
+            else
+                s.Gear1.CanSelect = false
+                s.Gear1.GearType = "Default"
+            end
+            if not canPick then
+                s.Gear2.CanSelect = false
+                s.Gear3.CanSelect = false
+                s.Gear4.CanSelect = false
+            else
+                s.Gear2.CanSelect = sum == 0 and unlocked or false
+                s.Gear3.CanSelect = sum == 1 and unlocked or false
+                s.Gear4.CanSelect = sum >= 2 and unlocked or false
+                if sum >= 3 then
+                    s.Gear2.CanSelect = true
+                    s.Gear3.CanSelect = true
+                    s.Gear4.CanSelect = true
+                    local a, b, c = s.Gear2.GearType, s.Gear3.GearType, s.Gear4.GearType
+                    if a == "Alpha" and b == "Alpha" and c == "Omega" then
+                        s.Gear4.CanSelect = false
+                    elseif a == "Omega" and b == "Omega" and c == "Alpha" then
+                        s.Gear4.CanSelect = false
+                    elseif a == "Alpha" and b == "Omega" and c == "Omega" then
+                        s.Gear4.CanSelect = false
+                        s.Gear2.CanSelect = false
+                    elseif a == "Omega" and b == "Alpha" and c == "Omega" then
+                        s.Gear4.CanSelect = false
+                        s.Gear3.CanSelect = false
+                    elseif a == "Omega" and b == "Alpha" and c == "Alpha" then
+                        s.Gear4.CanSelect = false
+                        s.Gear2.CanSelect = false
+                    elseif a == "Alpha" and b == "Omega" and c == "Alpha" then
+                        s.Gear4.CanSelect = false
+                        s.Gear3.CanSelect = false
+                    end
+                end
+            end
+            for i = 1, 5 do
+                local gear = s["Gear" .. i]
+                if gear and gear.CanSelect then return "Gear" .. i end
+            end
+            return nil
+        end
+        function RV.ChooseGear()
+            local info = CommF:InvokeServer("TempleClock", "Check")
+            if type(info) ~= "table" or not info.HadPoint then return end
+            local gear = RV.DetectGearUp(info)
+            if not gear then return end
+            -- Loại theo từng ô (Gear 2/3/4); "Theo Select Gear V4" hoặc ô khác thì dùng loại chung
+            local pick = RV.slotType[gear]
+            local kind = (pick == "Alpha" or pick == "Omega") and pick or (RV.gear == "Alpha" and "Alpha" or "Omega")
+            CommF:InvokeServer("TempleClock", "SpendPoint", gear, kind)
+            local after = CommF:InvokeServer("TempleClock", "Check")
+            if not RV.strictSlots and type(after) == "table" and after.HadPoint and RV.DetectGearUp(after) == gear then
+                CommF:InvokeServer("TempleClock", "SpendPoint", gear, kind == "Alpha" and "Omega" or "Alpha")
+            end
+        end
+
+        -- ---------- Train Quest (banana 16622-16687) ----------
+        -- e = 4 mob Haunted Castle (khai báo gốc ở banana 6941), N = danh sách loại mob đã ghé
+        RV.TRAIN_MOBS = { "Reborn Skeleton", "Demonic Soul", "Living Zombie", "Posessed Mummy" }
+        function RV.NearestMob(names)
+            local hrp = GetHrp()
+            local enemies = Workspace:FindFirstChild("Enemies")
+            if not hrp or not enemies then return nil end
+            local best, bestDist = nil, math.huge
+            for _, m in ipairs(enemies:GetChildren()) do
+                if table.find(names, m.Name) and Alive(m) then
+                    local d = (m.HumanoidRootPart.Position - hrp.Position).Magnitude
+                    if d < bestDist then best, bestDist = m, d end
+                end
+            end
+            return best
+        end
+        function RV.SpawnFor(name)
+            local hrp = GetHrp()
+            if not hrp then return nil end
+            local best, bestDist = nil, math.huge
+            for _, p in ipairs(GetSpawnParts()) do
+                if p.Parent and not p:FindFirstChild("Ignored")
+                    and (CleanMobName(p.Name) == name or CleanMobName(p:GetAttribute("DisplayName")) == name) then
+                    local d = (p.Position - hrp.Position).Magnitude
+                    if d < bestDist then best, bestDist = p, d end
+                end
+            end
+            return best
+        end
+        function RV.TrainStep()
+            if RV.stack and not RV.CheckGoTrain() then return end
+            RV.TurnOnV4()
+            RV.BuyGear()
+            local mob = RV.NearestMob(RV.TRAIN_MOBS)
+            if mob then
+                repeat
+                    task.wait()
+                    SizePart(mob)
+                    BringMob(mob)
+                    EquipSelectedWeapon()
+                    ClickM1(mob)
+                    local mh = mob:FindFirstChild("HumanoidRootPart")
+                    if mh then
+                        local cat = (SelectedWeapon and SelectedWeapon:Get()) or "Melee"
+                        BnnToTarget(mh.CFrame * (cat == "Blox Fruit" and CFrame.new(-7, 20, 0) or CFrame.new(7, 20, 0)))
+                    end
+                until not Alive(mob) or not RV.finishTrain or not RV.CheckGoTrain() or Window.Destroyed
+                return
+            end
+            if #RV.visited >= #RV.TRAIN_MOBS then
+                RV.visited = {}
+                return
+            end
+            local name
+            for _, n in ipairs(RV.TRAIN_MOBS) do
+                if not table.find(RV.visited, n) then name = n break end
+            end
+            table.insert(RV.visited, name)
+            local spawnPart = RV.SpawnFor(name)
+            if spawnPart then
+                repeat
+                    task.wait()
+                    BnnToTarget(spawnPart.CFrame * CFrame.new(0, 60, 0))
+                until DistTo(spawnPart.Position) <= 100
+                    or RV.NearestMob(RV.TRAIN_MOBS)
+                    or not RV.finishTrain or not RV.CheckGoTrain() or Window.Destroyed
+                task.wait(1)
+            end
+        end
+
+        -- ---------- Pull Lever (banana 16369-16579) ----------
+        RV.LEVER_CF = CFrame.new(28576.4688, 14935.9512, 75.469101, -1, -4.22219593E-8, 1.13133396E-8,
+            0, -0.258819044, -0.965925813, 4.37113883E-8, -0.965925813, 0.258819044)
+        RV.ABILITIES = { "Last Resort", "Agility", "Water Body", "Heavenly Blood", "Energy Core", "Heightened Senses" }
+
+        -- CheckItemInventory: ưu tiên hệ ItemReplicationService như banana, rồi tới getInventory, rồi Backpack/Character
+        function RV.InventoryNames()
+            if RV.inv and tick() - RV.invAt < 1 then return RV.inv end
+            local names = {}
+            pcall(function()
+                local IRS = require(ReplicatedStorage:WaitForChild("ItemReplicationService"))
+                local cfg = require(ReplicatedStorage:WaitForChild("ItemConfig"))
+                local KEYS = IRS.KEYS
+                for _, item in IRS:GetItems(KEYS.QUANTITY) do
+                    if item.Value and item.Value > 0 then
+                        local ok, c = pcall(function() return cfg.match(item.ItemId):unwrap() end)
+                        if ok and c and c.Display then
+                            local key = c.Index and c.Index.StorageKey
+                            local nm = c.Display.Category == "Blox Fruit"
+                                and (key or c.Display.Name) or (c.Display.Name or key)
+                            if nm then names[nm] = true end
+                        end
+                    end
+                end
+            end)
+            pcall(function()
+                local inv = CommF:InvokeServer("getInventory")
+                if type(inv) == "table" then
+                    for _, it in pairs(inv) do
+                        if type(it) == "table" and it.Name then names[it.Name] = true end
+                    end
+                end
+            end)
+            for _, container in ipairs({ lp.Backpack, lp.Character }) do
+                if container then
+                    for _, c in ipairs(container:GetChildren()) do names[c.Name] = true end
+                end
+            end
+            RV.inv, RV.invAt = names, tick()
+            return names
+        end
+
+        function RV.BlueGear()
+            local island = Workspace.Map:FindFirstChild("MysticIsland")
+            if not island then return nil end
+            for _, m in ipairs(island:GetChildren()) do
+                if m:IsA("MeshPart") and m.MeshId == "rbxassetid://10153114969" then return m end
+            end
+            return nil
+        end
+        function RV.HighestPoint()
+            local island = Workspace.Map:FindFirstChild("MysticIsland")
+            if not island then return nil end
+            for _, m in ipairs(island:GetDescendants()) do
+                if m:IsA("MeshPart") and m.MeshId == "rbxassetid://6745037796" then return m end
+            end
+            return nil
+        end
+        function RV.HasAbility()
+            for _, container in ipairs({ lp.Backpack, lp.Character }) do
+                if container then
+                    for _, c in ipairs(container:GetChildren()) do
+                        if table.find(RV.ABILITIES, c.Name) then return true end
+                    end
+                end
+            end
+            return false
+        end
+        function RV.IsNight()
+            local t = Lighting.ClockTime
+            return t >= 18 or t < 5
+        end
+        function RV.GoDealer()
+            local npc = FindNpc("Advanced Fruit Dealer")
+            if npc then
+                local part = npc:FindFirstChild("HumanoidRootPart") or npc.PrimaryPart
+                if part then BnnToTarget(part.CFrame) return true end
+            end
+            return false
+        end
+        function RV.CollectBlueGear()
+            if not RV.HighestPoint() and RV.GoDealer() then return end
+            local gear = RV.BlueGear()
+            local hrp = GetHrp()
+            if not gear or not hrp then return end
+            if not gear.CanCollide and gear.Transparency ~= 1 then
+                local old = hrp:FindFirstChild("Agility")
+                if old then old:Destroy() end
+                BnnToTarget(gear.CFrame)
+            elseif gear.Transparency == 1 then
+                local peak = RV.HighestPoint()
+                if peak and (peak.CFrame * CFrame.new(0, 211.88, 0).Position - hrp.Position).Magnitude > 10 then
+                    BnnToTarget(peak.CFrame * CFrame.new(0, 211.88, 0))
+                else
+                    lp.CameraMode = Enum.CameraMode.LockFirstPerson
+                    lp.CameraMode = Enum.CameraMode.Classic
+                    local t0 = tick()
+                    repeat
+                        task.wait()
+                        local cam = Workspace.CurrentCamera
+                        cam.CFrame = CFrame.new(cam.CFrame.Position, Lighting:GetMoonDirection() + cam.CFrame.Position)
+                    until tick() - t0 >= 3 or not RV.pullLever
+                    pcall(function() VIM:SendKeyEvent(true, Enum.KeyCode.T, false, game) end)
+                    task.wait(0.5)
+                    pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.T, false, game) end)
+                    if not RV.HasAbility() and not hrp:FindFirstChild("Agility") then
+                        local fx = ReplicatedStorage.FX:FindFirstChild("Agility")
+                        if fx then
+                            local clone = fx:Clone()
+                            clone.Parent = hrp
+                            clone.Enabled = false
+                        end
+                    end
+                    task.wait(1.5)
+                end
+            end
+        end
+        function RV.PullLeverStep()
+            local names = RV.InventoryNames()
+            if not names["Valkyrie Helm"] or not names["Mirror Fractal"] then
+                RV.Notify("Not Valkyrie Helm or not Mirror Fractal")
+                task.wait(5)
+                return
+            end
+            local hrp = GetHrp()
+            if not hrp then return end
+            if not CommF:InvokeServer("CheckTempleDoor") then
+                local step = CommF:InvokeServer("RaceV4Progress", "Check")
+                if step == 1 then
+                    CommF:InvokeServer("RaceV4Progress", "Begin")
+                    return
+                elseif step == 2 then
+                    local cf = CFrame.new(3032.780029296875, 2280.85107421875, -7325.47802734375)
+                    BnnToTarget(cf)
+                    if (cf.Position - hrp.Position).Magnitude < 8 then
+                        CommF:InvokeServer("RaceV4Progress", "Teleport")
+                    end
+                    return
+                elseif step == 3 then
+                    CommF:InvokeServer("RaceV4Progress", "Continue")
+                    return
+                end
+                local island = Workspace.Map:FindFirstChild("MysticIsland")
+                if island and RV.IsNight() then
+                    RV.CollectBlueGear()
+                elseif island then
+                    if not RV.HighestPoint() and RV.GoDealer() then return end
+                    local peak = RV.HighestPoint()
+                    if peak and (peak.CFrame * CFrame.new(0, 211.88, 0).Position - hrp.Position).Magnitude > 10 then
+                        BnnToTarget(peak.CFrame * CFrame.new(0, 211.88, 0))
+                    end
+                elseif RV.hop then
+                    RV.Hop()
+                end
+            else
+                local temple = GetTemple()
+                if not temple then
+                    BnnToTarget(TRIAL_DOOR_CF)
+                    return
+                end
+                local lever = temple.Lever
+                local z = lever.Lever.CFrame.Z
+                if z > RV.LEVER_CF.Z + 0.2 or z < RV.LEVER_CF.Z - 0.2 then
+                    if (hrp.Position - lever.Part.Position).Magnitude > 10 then
+                        BnnToTarget(lever.Part.CFrame)
+                    else
+                        fireproximityprompt(lever.Prompt.ProximityPrompt, 1)
+                    end
+                else
+                    RV.Notify("Done Pull Lever")
+                    task.wait(5)
+                end
+            end
+        end
+
+        -- ---------- Đổi server một lần (HopServer) ----------
+        function RV.Hop()
+            if tick() - RV.lastHop < 8 then return end
+            RV.lastHop = tick()
+            local browser = ReplicatedStorage:FindFirstChild("__ServerBrowser")
+            if not browser then return end
+            for page = 1, 100 do
+                local ok, list = pcall(browser.InvokeServer, browser, page)
+                if ok and type(list) == "table" then
+                    for id in pairs(list) do
+                        if id ~= game.JobId and not RV.triedJobs[id] then
+                            RV.triedJobs[id] = true
+                            pcall(browser.InvokeServer, browser, "teleport", id)
+                            return
+                        end
+                    end
+                end
+            end
+        end
+
+        -- Mặt trăng (CheckMoon, banana 3798)
+        function RV.CheckMoon()
+            local id
+            pcall(function()
+                local sky = Lighting:FindFirstChild("FantasySky") or Lighting:FindFirstChild("Sky")
+                id = sky and sky.MoonTextureId
+            end)
+            if id == "http://www.roblox.com/asset/?id=9709149431" then return "Full Moon" end
+            if id == "http://www.roblox.com/asset/?id=9709149052" then return "Next Night" end
+            return "Bad Moon"
+        end
+
+        -- ---------- Multi Trial ----------
+        function RV.PlayerNames()
+            local list = {}
+            for _, p in ipairs(Players:GetPlayers()) do
+                if p ~= lp then table.insert(list, p.Name) end
+            end
+            table.sort(list)
+            return list
+        end
+        function RV.CheckMultiTeleDoor()
+            local temple = GetTemple()
+            if not temple then return false end
+            local count = 0
+            for name in pairs(RV.multiSet) do
+                local p = Players:FindFirstChild(name)
+                local hrp = p and p.Character and p.Character:FindFirstChild("HumanoidRootPart")
+                local data = p and p:FindFirstChild("Data")
+                local race = data and data:FindFirstChild("Race") and data.Race.Value
+                if hrp and race then
+                    local ok, door = pcall(function() return temple[race .. "Corridor"].Door.Door.RightDoor.Union end)
+                    if ok and door and (hrp.Position - door.Position).Magnitude < 100 then count += 1 end
+                end
+            end
+            return count >= 2
+        end
+
+        -- ---------- Giao diện: hộp chọn nhiều + nút ----------
+        function RV.FindBoxHolder(title)
+            local roots = {}
+            pcall(function() if gethui then table.insert(roots, gethui()) end end)
+            table.insert(roots, game:GetService("CoreGui"))
+            table.insert(roots, lp:FindFirstChildOfClass("PlayerGui"))
+            for _, root in ipairs(roots) do
+                for _, d in ipairs(root:GetDescendants()) do
+                    if d.Name == "MultiSelectionBox" and d:IsA("Frame") then
+                        local header = d:FindFirstChild("SelectionHeader")
+                        if header then
+                            for _, t in ipairs(header:GetDescendants()) do
+                                if t:IsA("TextLabel") and t.Text == title then return d end
+                            end
+                        end
+                    end
+                end
+            end
+            return nil
+        end
+        function RV.AddButton(section, name, callback)
+            local function run()
+                local ok, err = pcall(callback)
+                if not ok then RV.Notify(name .. ": lỗi " .. tostring(err)) end
+            end
+            local made = false
+            if type(section.CreateActionButton) == "function" then
+                made = pcall(function()
+                    section:CreateActionButton({
+                        Name = name, Callback = run,
+                        Height = 30, ButtonWidth = 72, ButtonHeight = 22, TextSize = 11,
+                    })
+                end)
+            end
+            if not made then section:CreateButton({ Name = name, Callback = run }) end
+        end
+        function RV.BuildPlayerBox()
+            local picked = {}
+            for name in pairs(RV.multiSet) do
+                if Players:FindFirstChild(name) then table.insert(picked, name) end
+            end
+            RV.multiSet = {}
+            for _, n in ipairs(picked) do RV.multiSet[n] = true end
+            TrialSection:CreateMultiSelectionBox({
+                Name = "Select Players Multi", Options = RV.PlayerNames(), Defaults = picked, Height = 150,
+                Callback = function(list)
+                    RV.multiSet = {}
+                    for _, n in ipairs(list) do RV.multiSet[n] = true end
+                end,
+            })
+        end
+
+        -- ---------- Công tắc theo thứ tự banana ----------
+        TrialSection:CreateToggle({
+            Name = "No Frog", Default = false,
+            Callback = function(on)
+                if not on then return end
+                Lighting.FogEnd = 100000
+                for _, d in ipairs(Lighting:GetDescendants()) do
+                    if d:IsA("Atmosphere") then d:Destroy() end
+                end
+            end,
+        })
+        TrialSection:CreateToggle({
+            Name = "Teleport Acient Clock", Default = false,
+            Callback = function(on)
+                RV.Loop("clock", on, 0.1, function()
+                    local map = Workspace:FindFirstChild("Map")
+                    local temple = map and map:FindFirstChild("Temple of Time")
+                    local prompt = temple and temple:FindFirstChild("Prompt")
+                    if prompt then
+                        BnnToTarget(prompt:IsA("BasePart") and prompt.CFrame or prompt:GetPivot())
+                    end
+                end)
+            end,
+        })
+        TrialSection:CreateToggle({
+            Name = "Auto Buy Gear", Default = false,
+            Callback = function(on) RV.Loop("buyGear", on, 0.2, RV.BuyGear) end,
+        })
+        TrialSection:CreateSelectionBox({
+            Name = "Select Gear V4", Options = { "Alpha", "Omega" }, Default = "Omega",
+            Placeholder = "Chọn Alpha hoặc Omega", Height = 70,
+            Callback = function(option) RV.gear = option end,
+        })
+        -- Hub thêm: chọn loại riêng cho từng ô (banana chỉ có một loại chung)
+        for _, slot in ipairs({ "Gear2", "Gear3", "Gear4" }) do
+            TrialSection:CreateSelectionBox({
+                Name = "Type " .. slot, Options = { "Theo Select Gear V4", "Alpha", "Omega" },
+                Default = "Theo Select Gear V4", Placeholder = "Loại cho " .. slot, Height = 90,
+                Callback = function(option) RV.slotType[slot] = option end,
+            })
+        end
+        TrialSection:CreateToggle({
+            Name = "Strict Gear Type", Default = false,
+            Callback = function(on) RV.strictSlots = on == true end,
+        })
+        TrialSection:CreateToggle({
+            Name = "Auto Choose Gears", Default = false,
+            Callback = function(on) RV.Loop("chooseGears", on, 0.3, RV.ChooseGear) end,
+        })
+        TrialSection:CreateToggle({
+            Name = "Auto Finish Train Quest", Default = false,
+            Callback = function(on)
+                if on then RV.visited = {} end
+                RV.Loop("finishTrain", on, 0, RV.TrainStep)
+            end,
+        })
+        TrialSection:CreateToggle({
+            Name = "Stack Train With Trial Race", Default = false,
+            Callback = function(on) RV.stack = on == true end,
+        })
+        RV.hopToggle = TrialSection:CreateToggle({
+            Name = "Hop Server [Trial Or Pull Lever]", Default = false,
+            Callback = function(on) RV.hop = on == true end,
+        })
+        TrialSection:CreateToggle({
+            Name = "Auto Pull Lever", Default = false,
+            Callback = function(on) RV.Loop("pullLever", on, 0.1, RV.PullLeverStep) end,
+        })
+        if type(TrialSection.CreateMultiSelectionBox) == "function" then
+            RV.BuildPlayerBox()
+        end
+        RV.AddButton(TrialSection, "Refresh Player", function()
+            if type(TrialSection.CreateMultiSelectionBox) ~= "function" then return end
+            local old = RV.FindBoxHolder("Select Players Multi")
+            if not old then RV.Notify("Không tìm thấy khung Select Players Multi để làm mới.") return end
+            local order = old.LayoutOrder
+            old.Name = "MultiSelectionBoxOld"
+            RV.BuildPlayerBox()
+            local new = RV.FindBoxHolder("Select Players Multi")
+            if new then new.LayoutOrder = order end
+            old:Destroy()
+        end)
+        TrialSection:CreateToggle({
+            Name = "Multi Trial", Default = false,
+            Callback = function(on) RV.multiTrial = on == true end,
+        })
+    end
+
+    TrialSection:CreateToggle({
+        Name     = "Auto Reset Character",
+        Default  = false,
+        Callback = function(enabled) V4.resetChar = enabled == true end,
+    })
+
     ToggleAutoTrial = TrialSection:CreateToggle({
         Name     = "Auto Trial",
         Default  = false,
@@ -4005,12 +4647,6 @@ do
         Name     = "Auto Turn On V3 Near Door",
         Default  = false,
         Callback = function(enabled) V4.doorV3 = enabled == true end,
-    })
-
-    TrialSection:CreateToggle({
-        Name     = "Auto Reset Character",
-        Default  = false,
-        Callback = function(enabled) V4.resetChar = enabled == true end,
     })
 
     TrialSection:CreateLabel({ Name = "Auto Reset: tự chết khi hết trial để qua phần Kill. Khi đó Auto Trial không tự tắt." })
@@ -4082,11 +4718,15 @@ do
 
     KillSection:CreateLabel({ Name = "Bật Kill trước khi vào trial. Chỉ chạy khi Forcefield của Temple đã hạ và còn RaidTimer." })
 
-    -- PlayerTrial (17199): người chơi còn sống đang đứng trong vùng Forcefield
-    local function PlayerTrial()
+    -- PlayerTrial (17199): chọn người chơi còn sống đứng trong vùng Forcefield (dư 15 studs).
+    -- Ưu tiên người đánh được (IsVulnerable) rồi tới gần nhất; người nằm trong skip[player] (mốc thời gian) bị xếp sau cùng,
+    -- nhưng nếu chỉ còn họ thì vẫn chọn họ (không bao giờ để nhân vật đứng không).
+    local function PlayerTrial(skip)
         local ff = Forcefield()
         if not ff then return nil end
-        local half = ff.Size / 2
+        local half = ff.Size / 2 + Vector3.new(15, 15, 15)
+        local myHrp = GetHrp()
+        local best, bestPlayer, bestScore = nil, nil, math.huge
         for _, p in ipairs(Players:GetPlayers()) do
             if p ~= lp then
                 local ch  = p.Character
@@ -4095,12 +4735,15 @@ do
                 if hrp and hum and hum.Health > 0 then
                     local rel = ff.CFrame:PointToObjectSpace(hrp.Position)
                     if math.abs(rel.X) <= half.X and math.abs(rel.Y) <= half.Y and math.abs(rel.Z) <= half.Z then
-                        return ch, p
+                        local score = myHrp and (hrp.Position - myHrp.Position).Magnitude or 0
+                        if not IsVulnerable(ch) then score = score + 1000 end
+                        if skip and skip[p] and skip[p] > tick() then score = score + 5000 end
+                        if score < bestScore then best, bestPlayer, bestScore = ch, p, score end
                     end
                 end
             end
         end
-        return nil
+        return best, bestPlayer
     end
 
     -- AttackFunctionnhungSuperTrial (6049): AOE 80 studs có cả người chơi (người chơi tính range / 1.5)
@@ -4137,7 +4780,8 @@ do
         scan(Workspace:FindFirstChild("Enemies"), false)
         scan(Workspace:FindFirstChild("Characters"), true)
 
-        if #results > 0 then FireHits(results) end
+        if #results > 0 then return FireHits(results) == true end
+        return false
     end
 
     -- Cooldown của mục tiêu có đổi không (= vừa dùng skill)
@@ -4160,57 +4804,105 @@ do
     end
 
     -- Vòng Kill (17214-17305)
+    -- Sửa so với bản cũ (hay bị khựng / đứng yên không đánh):
+    --   * mỗi khung hình bọc pcall riêng: lỗi một lần không còn làm rớt cả vòng khoá mục tiêu rồi chờ 0.1s mới khoá lại
+    --   * triệt vận tốc mỗi lần dịch chuyển để nhân vật không bị vật lý kéo trượt (nguyên nhân khựng)
+    --   * theo dõi phát đánh trúng cuối: 1.5s không bắn trúng ai (mục tiêu miễn sát thương / kẹt) thì bỏ qua người đó 3s và chọn lại
+    --   * mục tiêu chạy ra ngoài vùng Forcefield (dư 15 studs) thì chọn lại, không đuổi theo mãi
+    --   * Ken: chỉ bấm E khi Blur có mà đang tắt (hoặc chưa có Blur thì thử mỗi 10s), tránh bấm lần hai làm TẮT Ken
     task.spawn(function()
         local lastKen = 0
+        local skip = {}
         while not Window.Destroyed do
             task.wait(0.1)
-            pcall(function()
+            local okOuter, errOuter = pcall(function()
                 if not V4.kill then return end
                 local ff = Forcefield()
                 if not ff or ff.Transparency == 1 or not RaidTimerVisible() then return end
 
-                local target, targetPlayer = PlayerTrial()
+                local target, targetPlayer = PlayerTrial(skip)
                 if not target then return end
                 table.clear(lastCooldown)
                 local dodgeUntil = 0
+                local lastHit = tick()
+                local half = ff.Size / 2 + Vector3.new(15, 15, 15)
 
                 repeat
                     task.wait()
-                    local tHrp = target:FindFirstChild("HumanoidRootPart")
-                    local hrp  = GetHrp()
-                    if not tHrp or not hrp then break end
+                    local okStep, errStep = pcall(function()
+                        local tHrp = target:FindFirstChild("HumanoidRootPart")
+                        local hrp  = GetHrp()
+                        if not tHrp or not hrp then target = nil return end
 
-                    -- Bật Ken (E) nếu chưa bật; throttle 3s
-                    local blur = Lighting:FindFirstChild("Blur")
-                    if not (blur and blur.Enabled) and tick() - lastKen > 3 then
-                        lastKen = tick()
-                        task.spawn(PressKey, Enum.KeyCode.E)
-                    end
-                    SetAim(tHrp.CFrame)
-
-                    if TargetUsedSkill(target) then dodgeUntil = tick() + 0.75 end
-                    if tick() < dodgeUntil then
-                        task.spawn(AttackPlayersAOE, 80)
-                        hrp.CFrame = tHrp.CFrame * CFrame.new(0, 50, 0)
-                    else
-                        hrp.CFrame = tHrp.CFrame * CFrame.new(0, 0, 4)
-                    end
-
-                    task.spawn(AttackPlayersAOE, 80)
-                    local tool = EquipTip(V4.weapon)
-
-                    if tool and (V4.useSkill or V4.onlyKen) then
-                        local kenOk = not V4.onlyKen
-                            or (targetPlayer and targetPlayer:GetAttribute("KenActive"))
-                        if kenOk then
-                            local key = SkillApi.FindReadyKey(tool)
-                            if key then SkillApi.PressAsync(key, V4.weapon) end
+                        -- mục tiêu rời vùng đấu → chọn lại
+                        local rel = ff.CFrame:PointToObjectSpace(tHrp.Position)
+                        if math.abs(rel.X) > half.X or math.abs(rel.Y) > half.Y or math.abs(rel.Z) > half.Z then
+                            target = nil
+                            return
                         end
+
+                        -- Bật Ken (E)
+                        local blur = Lighting:FindFirstChild("Blur")
+                        local kenGap = blur and 3 or 10
+                        if not (blur and blur.Enabled) and tick() - lastKen > kenGap then
+                            lastKen = tick()
+                            task.spawn(PressKey, Enum.KeyCode.E)
+                        end
+                        SetAim(tHrp.CFrame)
+
+                        if TargetUsedSkill(target) then dodgeUntil = tick() + 0.75 end
+                        if tick() < dodgeUntil then
+                            hrp.CFrame = tHrp.CFrame * CFrame.new(0, 50, 0)
+                        else
+                            hrp.CFrame = tHrp.CFrame * CFrame.new(0, 0, 4)
+                        end
+                        hrp.AssemblyLinearVelocity  = Vector3.zero
+                        hrp.AssemblyAngularVelocity = Vector3.zero
+
+                        task.spawn(function()
+                            if AttackPlayersAOE(80) then
+                                lastHit = tick()
+                                return
+                            end
+                            -- Không phát nào qua bộ lọc (IsVulnerable / khoảng cách / bộ phận cơ thể): vẫn bắn thẳng vào mục tiêu
+                            -- đang khoá, để không bị "bay tới mà đứng im không đánh". Server tự quyết định trúng hay không.
+                            local char = lp.Character
+                            local stun = char and char:FindFirstChild("Stun")
+                            if stun and stun.Value ~= 0 then return end
+                            local t2 = target
+                            local part = t2 and (t2:FindFirstChild("Head") or t2:FindFirstChild("UpperTorso")
+                                or t2:FindFirstChild("HumanoidRootPart"))
+                            local me = GetHrp()
+                            if part and me and (part.Position - me.Position).Magnitude <= 60 then
+                                FireHits({ { t2, part } })
+                            end
+                        end)
+                        local tool = EquipTip(V4.weapon)
+
+                        if tool and (V4.useSkill or V4.onlyKen) then
+                            local kenOk = not V4.onlyKen
+                                or (targetPlayer and targetPlayer:GetAttribute("KenActive"))
+                            if kenOk then
+                                local key = SkillApi.FindReadyKey(tool)
+                                if key then SkillApi.PressAsync(key, V4.weapon) end
+                            end
+                        end
+
+                        -- 1.5s không bắn trúng ai → bỏ qua người này 3s, chọn lại
+                        if tick() - lastHit > 1.5 then
+                            if targetPlayer then skip[targetPlayer] = tick() + 3 end
+                            target = nil
+                        end
+                    end)
+                    if not okStep then
+                        warn("[Kill Trial] " .. tostring(errStep))
+                        task.wait(0.1)
                     end
-                until not target.Parent
+                until not target or not target.Parent
                     or not Alive(target)
                     or not KillRunning()
             end)
+            if not okOuter then warn("[Kill Trial] " .. tostring(errOuter)) end
         end
     end)
 end
@@ -4250,9 +4942,9 @@ do
                 section:CreateActionButton({
                     Name         = name,
                     Callback     = run,
-                    Height       = 36, -- nhỏ nhất thư viện cho phép
-                    ButtonWidth  = 88,
-                    ButtonHeight = 26,
+                    Height       = 30,
+                    ButtonWidth  = 72,
+                    ButtonHeight = 22,
                     TextSize     = 11,
                 })
             end)
