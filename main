@@ -11,13 +11,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-    OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {2, 1, 2, 2, 1, 2},
-    TabBatchDelay       = 10,
-    TabRevealStagger    = 10,
 })
 
 -- SERVICES
@@ -38,6 +31,7 @@ local SettingFarmTab = Window:CreateTab("Setting Farm")
 local SkillTab       = Window:CreateTab("Hold and Select Skill")
 local FarmingTab     = Window:CreateTab("Farming")
 StackFarmTab = Window:CreateTab("Stack Farm") -- biến global: hub sát giới hạn 200 biến local
+FruitRaidTab = Window:CreateTab("Fruits and Raid,Dunge") -- biến global, đứng sau Stack Farm như banana
 local SeaEventTab     = Window:CreateTab("Sea Event")
 local V4Tab          = Window:CreateTab("V4")
 
@@ -7234,6 +7228,988 @@ do
     AddToggle(DarkSection, "Hop Find Darkbeard", nil, "hopDark", function() NeedAttack("attackDark", "Attack Darkbeard") end)
 end
 
+
+-- =====================================================
+-- TAB: FRUITS AND RAID,DUNGE — port từ Banana Cat (DevxBananaCat 10807-11854, page "Fruits and Raid,Dunge")
+-- Thứ tự giống banana:
+--   Devil Fruit : Random Devil Fruit, Auto Store Fruit, Blox Fruit Sniper Shop, Buy Blox Fruit Sniper Shop
+--   Raids       : Select Raid, Get Fruit In Inventory Low Beli, Auto Raid, Hop Sever Raid, Auto Awake Fruit
+--   Multi Raid  : Select Player Multi Raid, Refresh Player, Account Buy Chip, Account Pick Slot Raid, Auto Multi Raid
+--   Join Dungeon: Select Account Join, Refresh Player, Min Player Join Dungeon, Select Difficulty,
+--                 Account Start Dungeon, Auto Join Dungeon
+--   Dungeon     : Select Weapon Dungeon, Select Card Priority, Auto Attack Dungeon, Auto Pick Card Dungeon
+-- Ghi chú port:
+--   * Vòng lặp Random Devil Fruit / Store / Sniper Shop / Awake nằm riêng ở banana (line 21671-21696), ở đây mỗi công tắc tự chạy vòng 0.5s.
+--   * toTarget của banana → BnnToTarget của hub; UsedualFlock → EquipSelectedWeapon; BringMobRaid → BringMob của hub
+--     (dùng công tắc Bring Mob / Bring Mob Count ở Setting Farm).
+--   * Bỏ: Kill Aura Only Raid And Volcano + Time Delay Kill (hub chưa có), Webhook Store Fruit (hub chưa có tab Webhook).
+--   * HopServer của banana là vòng lặp chạy mãi; ở đây đổi server một lần rồi chờ 5 giây như banana.
+--   * Select Player Multi Raid: chỉ tính người chơi đang được chọn (banana duyệt cả mục false, và lỗi khi người đó đã thoát).
+--   * Chưa lưu cài đặt vào file (giống Sea Event / Stack Farm).
+-- Cả khối nằm trong do-block và gom trạng thái vào bảng FR: hub sát giới hạn 200 biến local.
+-- =====================================================
+do
+    local RS        = ReplicatedStorage
+
+    local SEA2 = { 4442272183, 79091703265657 }
+    local SEA3 = { 7449423635, 100117331123089 }
+
+    -- ---------- Trạng thái (Settings[...] của banana) ----------
+    local FR = {
+        randomFruit = false, storeFruit = false, sniperSet = {}, sniperBuy = false,
+        raid = nil, lowBeli = false, autoRaid = false, hopRaid = false, awake = false,
+        multiPlayers = {}, accBuyChip = false, accPickSlot = false, multiRaid = false,
+        joinAccount = nil, minPlayers = 2, difficulty = "Normal", accStart = false, autoJoin = false,
+        dungeonWeapon = "Melee", cards = {}, attackDungeon = false, pickCard = false,
+        buychip = true,      -- getgenv().buychip của banana
+        waitgoraid = false,  -- getgenv().waitgoraid
+        tickCastle = 0,      -- getgenv().TickTeleCastle
+        nextFloorFlag = false,
+    }
+
+    -- ---------- Hàm dùng chung ----------
+    local function Notify(text)
+        pcall(function() Window:Notify({ Title = "PhongdzHub", Content = text, Duration = 4 }) end)
+    end
+    local warnedAt = {}
+    local function WarnOnce(key, text)
+        if warnedAt[key] and tick() - warnedAt[key] < 15 then return end
+        warnedAt[key] = tick()
+        warn("[Fruits/Raid] " .. text)
+    end
+    local function Hrp()
+        local c = lp.Character
+        return c and c:FindFirstChild("HumanoidRootPart")
+    end
+    local function Hum()
+        local c = lp.Character
+        return c and c:FindFirstChildOfClass("Humanoid")
+    end
+    local function MobAlive(m)
+        if not m or not m.Parent or not m:FindFirstChild("HumanoidRootPart") then return false end
+        local h = m:FindFirstChildWhichIsA("Humanoid")
+        return h ~= nil and h.Health > 0
+    end
+    local function HasItem(name)
+        return (lp.Character and lp.Character:FindFirstChild(name)) ~= nil
+            or (lp.Backpack and lp.Backpack:FindFirstChild(name)) ~= nil
+    end
+    local function InSea(ids) return table.find(ids, game.PlaceId) ~= nil end
+    local function WeaponOffset(cat)
+        if cat == "Blox Fruit" then return CFrame.new(-7, 20, 0) end
+        return CFrame.new(10, 20, 0)
+    end
+
+    -- Chạy fn mỗi `interval` giây khi FR[key] còn bật; token chặn tạo trùng vòng lặp
+    local running = {}
+    local function Loop(key, on, interval, fn)
+        FR[key] = on == true
+        if not FR[key] or running[key] then return end
+        running[key] = true
+        task.spawn(function()
+            while FR[key] and not Window.Destroyed do
+                local ok, err = pcall(fn)
+                if not ok then WarnOnce(key, key .. ": " .. tostring(err)) end
+                task.wait(interval)
+            end
+            running[key] = nil
+        end)
+    end
+
+    local function EquipCategory(cat)
+        local tool = NameWeapon(cat)
+        local hum = Hum()
+        if tool and hum and tool.Parent ~= lp.Character then
+            pcall(function() hum:EquipTool(tool) end)
+        end
+        return tool
+    end
+
+    -- Đổi server một lần (banana: HopServer → __ServerBrowser)
+    FR.lastHop, FR.triedJobs = 0, {}
+    local function HopOnce()
+        if tick() - FR.lastHop < 8 then return end
+        FR.lastHop = tick()
+        local browser = RS:FindFirstChild("__ServerBrowser")
+        if not browser then return end
+        for page = 1, 100 do
+            local ok, list = pcall(browser.InvokeServer, browser, page)
+            if ok and type(list) == "table" then
+                for id in pairs(list) do
+                    if id ~= game.JobId and not FR.triedJobs[id] then
+                        FR.triedJobs[id] = true
+                        pcall(browser.InvokeServer, browser, "teleport", id)
+                        return
+                    end
+                end
+            end
+        end
+    end
+
+    -- ---------- Danh sách trái (TableDevilFruit / whitelistedfruit / tablefruitausea3 của banana 2145-2160) ----------
+    local fruitPrice, fruitNames = nil, {}
+    local function BuildFruitLists()
+        if fruitPrice then return end
+        fruitPrice = {}
+        local ok, fruits = pcall(function() return CommF:InvokeServer("GetFruits", false) end)
+        if ok and type(fruits) == "table" then
+            for _, f in pairs(fruits) do
+                if f.Name then table.insert(fruitNames, f.Name) end
+                if f.Price and f.Price >= 1000000 then fruitPrice[f.Name] = f.Price end
+            end
+        end
+        fruitPrice["Dragon (East)-Dragon (East)"] = 15000000
+        fruitPrice["Dragon (West)-Dragon (West)"] = 15000000
+        table.sort(fruitNames)
+    end
+    local function CheckFruitplr()
+        local found
+        for _, holder in ipairs({ lp.Backpack, lp.Character }) do
+            if holder then
+                for _, t in ipairs(holder:GetChildren()) do
+                    if string.find(t.Name, "Fruit") then found = t.Name end
+                end
+            end
+        end
+        return found
+    end
+    -- cheap = true: trái trong kho KHÔNG nằm trong nhóm >= 1 triệu (đem đi đổi raid); false: trái rẻ nhất >= 1 triệu
+    local function TakeFruitInventory(cheap)
+        BuildFruitLists()
+        local ok, inv = pcall(function() return CommF:InvokeServer("getInventory") end)
+        if not ok or type(inv) ~= "table" then return nil end
+        local bestPrice, bestName = math.huge, nil
+        for _, it in pairs(inv) do
+            if it.Type == "Blox Fruit" then
+                if not cheap then
+                    local p = fruitPrice[it.Name]
+                    if p and p < bestPrice then bestPrice, bestName = p, it.Name end
+                elseif not fruitPrice[it.Name] then
+                    return it.Name
+                end
+            end
+        end
+        return bestName
+    end
+    local function GetPathFruit()
+        for _, o in ipairs(workspace:GetChildren()) do
+            if (o:IsA("Tool") or o:IsA("Model")) and string.find(o.Name, "Fruit") and o:FindFirstChild("Handle") then
+                return o
+            end
+        end
+    end
+
+    -- =====================================================
+    -- DEVIL FRUIT
+    -- =====================================================
+    -- Random Devil Fruit (banana 11305-11332 + vòng lặp 21671): quay trái bằng banner Cousin
+    pcall(function() FR.spinner = require(RS.Controllers.UI.Spinner) end)
+    pcall(function() FR.banner = require(RS.Controllers.BannerClient) end)
+
+    local function BannerBoxName()
+        local item = FR.banner and FR.banner.TryGetBannerItemIfActiveAsync()
+        if item and item.BoxName then return item.BoxName end
+        return "DLCBoxData"
+    end
+    local function RandomFruit()
+        local box = BannerBoxName()
+        local a, p, y = CommF:InvokeServer("Cousin", "Check", box)
+        if (p or 0) < 50 then return false end
+        if (a or 0) < (y or math.huge) then return false end
+        if CommF:InvokeServer("Cousin", "CheckTime", box) ~= true then return false end
+        return CommF:InvokeServer("Cousin", box) == 1
+    end
+    local function RandomFruitStep()
+        local gui = lp.PlayerGui:FindFirstChild("SpinnerWindow")
+        if not gui or not gui.Enabled then
+            RandomFruit()
+        elseif gui.Enabled and gui.AboveSpinner.Navigation.CloseButton.Visible and FR.spinner then
+            FR.spinner:Close()
+        end
+    end
+
+    -- StoreFruit (banana 11349-11371), bỏ phần Webhook Store Fruit
+    local function StoreFruit(holder)
+        if not holder then return end
+        for _, tool in ipairs(holder:GetChildren()) do
+            if tool:IsA("Tool") and string.find(tool.Name, "Fruit") and not tool:FindFirstChild("Ignored") then
+                local base = string.gsub(tool.Name, " Fruit", "")
+                local id = tool:GetAttribute("OriginalName") or (base .. "-" .. base)
+                pcall(function() CommF:InvokeServer("StoreFruit", id, tool) end)
+                Instance.new("IntValue", tool).Name = "Ignored"
+                task.wait(2)
+            end
+        end
+    end
+
+    -- BuyFruitShop (banana 11372-11387): mua trái trong danh sách sniper khi đang giảm giá
+    local function BuyFruitShop()
+        local ok, fruits = pcall(function() return CommF:InvokeServer("GetFruits", false) end)
+        if not ok or type(fruits) ~= "table" then return end
+        local sale
+        for _, f in pairs(fruits) do
+            if FR.sniperSet[f.Name] and f.OnSale then sale = f.Name break end
+        end
+        local cur = lp.Data and lp.Data:FindFirstChild("DevilFruit")
+        if sale and not (cur and FR.sniperSet[cur.Value]) then
+            CommF:InvokeServer("PurchaseRawFruit", sale)
+        end
+    end
+
+    -- =====================================================
+    -- RAIDS
+    -- =====================================================
+    local function RaidLocations()
+        local o = workspace:FindFirstChild("_WorldOrigin")
+        return o and o:FindFirstChild("Locations")
+    end
+    local function RaidTimerVisible()
+        local ok, v = pcall(function() return lp.PlayerGui.Main.TopHUDList.RaidTimer.Visible end)
+        return ok and v == true
+    end
+    local function CheckInRaid()
+        local locs = RaidLocations()
+        if not locs then return false end
+        for _, c in ipairs(locs:GetChildren()) do
+            if string.find(c.Name, "Island ") and c:IsA("BasePart") and lp:DistanceFromCharacter(c.Position) < 3000 then
+                return true
+            end
+        end
+        return false
+    end
+    local function GetLastRaidIsland()
+        local locs = RaidLocations()
+        if not locs then return nil end
+        local best, bestIsland = 0, nil
+        for _, c in ipairs(locs:GetChildren()) do
+            if string.find(c.Name, "Island ") and c:IsA("BasePart") and lp:DistanceFromCharacter(c.Position) < 3000 then
+                local n = tonumber((c.Name:gsub("Island ", "")))
+                if n and best < n then best, bestIsland = n, c end
+            end
+        end
+        return bestIsland
+    end
+    local function DetectMobRaid()
+        local enemies = workspace:FindFirstChild("Enemies")
+        if not enemies then return nil end
+        for _, m in ipairs(enemies:GetChildren()) do
+            if MobAlive(m) and lp:DistanceFromCharacter(m.HumanoidRootPart.Position) <= 400 then return m end
+        end
+    end
+    -- Nút triệu hồi raid: Sea 2 = CircleIsland, Sea 3 = Boat Castle
+    local function RaidSummonMain()
+        local map = workspace:FindFirstChild("Map")
+        if not map then return nil end
+        local holder
+        if InSea(SEA2) then
+            holder = map:FindFirstChild("CircleIsland")
+        elseif InSea(SEA3) then
+            holder = map:FindFirstChild("Boat Castle")
+        end
+        local summon = holder and holder:FindFirstChild("RaidSummon2")
+        local button = summon and summon:FindFirstChild("Button")
+        return button and button:FindFirstChild("Main")
+    end
+    local CASTLE_SPOT = CFrame.new(-5500, 314, -2855)
+
+    -- Đánh hết mob trong raid; trả về true nếu đang ở trong raid
+    local function FightRaid(isOn)
+        FR.waitgoraid, FR.buychip = true, true
+        local mob = DetectMobRaid()
+        if mob then
+            repeat
+                task.wait()
+                local r = mob:FindFirstChild("HumanoidRootPart")
+                if not r then break end
+                EquipSelectedWeapon()
+                ClickM1(mob)
+                SizePart(mob)
+                BringMob(mob)
+                local cat = (SelectedWeapon and SelectedWeapon:Get()) or "Melee"
+                BnnToTarget(r.CFrame * WeaponOffset(cat))
+            until not MobAlive(mob) or not isOn() or Window.Destroyed
+        else
+            local island = GetLastRaidIsland()
+            if island then
+                if island.Name == "Island 2" and FR.raid == "Phoenix" then
+                    BnnToTarget(island.CFrame * CFrame.new(300, 60, 0))
+                else
+                    BnnToTarget(island.CFrame * CFrame.new(0, 60, 0))
+                end
+            end
+        end
+    end
+
+    -- Auto Raid (banana 10997-11115)
+    local function AutoRaidStep()
+        local main = RaidSummonMain()
+        local inRaid = RaidTimerVisible() and CheckInRaid()
+
+        if not RaidTimerVisible() and not CheckInRaid() then
+            if tick() - FR.tickCastle < 5 then return end
+            if not main then
+                BnnToTarget(CASTLE_SPOT)
+                return
+            end
+        end
+
+        if HasItem("Special Microchip") then
+            if FR.waitgoraid then
+                task.wait(5)
+                FR.waitgoraid = false
+            end
+            FR.buychip = false
+            if main then fireclickdetector(main.ClickDetector) end
+            FR.tickCastle = tick()
+            CancelFlightOnly()
+            return
+        end
+
+        if inRaid then
+            FightRaid(function() return FR.autoRaid end)
+            return
+        end
+
+        local level = lp.Data and lp.Data:FindFirstChild("Level")
+        if FR.buychip and level and level.Value >= 1100 and not RaidTimerVisible()
+            and not HasItem("Special Microchip") and not CheckInRaid() then
+            if FR.hopRaid then
+                local fruit = GetPathFruit()
+                if fruit then
+                    local hrp = Hrp()
+                    if hrp and (fruit.Handle.Position - hrp.Position).Magnitude > 5 then
+                        BnnToTarget(fruit.Handle.CFrame, true)
+                    end
+                    return
+                elseif not CheckFruitplr() then
+                    HopOnce()
+                    task.wait(5)
+                    return
+                end
+            end
+            if not CheckFruitplr() and FR.lowBeli then
+                local cheap = TakeFruitInventory(true)
+                if cheap then CommF:InvokeServer("LoadFruit", cheap) end
+            end
+            CommF:InvokeServer("RaidsNpc", "Check")
+            CommF:InvokeServer("RaidsNpc", "Select", FR.raid or "Flame")
+            task.wait(1)
+        end
+    end
+
+    -- =====================================================
+    -- MULTI RAID (banana 11132-11304)
+    -- =====================================================
+    local function DetectSlotRaid(model)
+        for _, c in ipairs(model:GetChildren()) do
+            if c:FindFirstChild("Hitbox") then
+                local color = c:FindFirstChild("Color")
+                local name = color and color:IsA("BasePart") and color.BrickColor.Name
+                if name ~= "Lime green" then return c end
+            end
+        end
+    end
+    local function NearSlotRaid(model)
+        for _, c in ipairs(model:GetChildren()) do
+            local hb = c:FindFirstChild("Hitbox")
+            if hb and lp:DistanceFromCharacter(hb.Position) < 10 then return true end
+        end
+        return false
+    end
+    -- true khi mọi người chơi đã chọn đã đứng đủ gần các ô (không còn ai > 10 studs)
+    local function DetectMultiStartRaid(model)
+        local far = 0
+        if #FR.multiPlayers > 0 then
+            for _, c in ipairs(model:GetChildren()) do
+                local hb = c:FindFirstChild("Hitbox")
+                if hb then
+                    for _, name in ipairs(FR.multiPlayers) do
+                        local p = Players:FindFirstChild(name)
+                        if p and p.Character and p:DistanceFromCharacter(hb.Position) > 10 then far = far + 1 end
+                    end
+                end
+            end
+        end
+        return far == 0
+    end
+    local function MultiRaidStep()
+        local main = RaidSummonMain()
+        if not main then
+            if not RaidTimerVisible() and not CheckInRaid() then
+                BnnToTarget(CASTLE_SPOT)
+            end
+            return
+        end
+        local padModel = main.Parent and main.Parent.Parent
+        if not padModel then return end
+
+        if FR.accPickSlot then
+            if not RaidTimerVisible() and not CheckInRaid() and not NearSlotRaid(padModel) then
+                task.wait(Random.new():NextNumber(0, 2))
+                local slot = DetectSlotRaid(padModel)
+                if slot then BnnToTarget(slot.Hitbox.CFrame * CFrame.new(0, -2, 0)) end
+            end
+        end
+
+        if HasItem("Special Microchip") then
+            if FR.waitgoraid then
+                task.wait(5)
+                FR.waitgoraid = false
+            end
+            FR.buychip = false
+            if DetectMultiStartRaid(padModel) and FR.accBuyChip then
+                fireclickdetector(main.ClickDetector)
+            end
+            CancelFlightOnly()
+            return
+        end
+
+        if RaidTimerVisible() and CheckInRaid() then
+            FR.waitgoraid, FR.buychip = true, true
+            local mob = DetectMobRaid()
+            if mob then
+                repeat
+                    task.wait()
+                    local r = mob:FindFirstChild("HumanoidRootPart")
+                    if not r then break end
+                    EquipSelectedWeapon()
+                    ClickM1(mob)
+                    local cat = (SelectedWeapon and SelectedWeapon:Get()) or "Melee"
+                    BnnToTarget(r.CFrame * WeaponOffset(cat))
+                until not MobAlive(mob) or not FR.multiRaid or Window.Destroyed
+            else
+                local island = GetLastRaidIsland()
+                if island then
+                    if island.Name == "Island 2" and FR.raid == "Phoenix" then
+                        BnnToTarget(island.CFrame * CFrame.new(300, 60, 0))
+                    else
+                        BnnToTarget(island.CFrame * CFrame.new(0, 60, 0))
+                    end
+                end
+            end
+            return
+        end
+
+        local level = lp.Data and lp.Data:FindFirstChild("Level")
+        if FR.accBuyChip and FR.buychip and level and level.Value >= 1100 and not RaidTimerVisible()
+            and not HasItem("Special Microchip") and not CheckInRaid() then
+            if not CheckFruitplr() and FR.lowBeli then
+                local cheap = TakeFruitInventory(true)
+                if cheap then CommF:InvokeServer("LoadFruit", cheap) end
+            end
+            CommF:InvokeServer("RaidsNpc", "Check")
+            CommF:InvokeServer("RaidsNpc", "Select", FR.raid or "Flame")
+            task.wait(1)
+        end
+    end
+
+    -- =====================================================
+    -- JOIN DUNGEON (banana 11388-11506)
+    -- =====================================================
+    local function DetectNamePlayer()
+        local list = {}
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= lp and not table.find(list, p.Name) then table.insert(list, p.Name) end
+        end
+        table.sort(list)
+        return list
+    end
+    local function DetectPadJoinDungeon(initiatedByMe)
+        local hub = workspace.Map:FindFirstChild("Simulation Hub")
+        local pads = hub and hub:FindFirstChild("Pads")
+        if not pads then return nil end
+        for _, pad in ipairs(pads:GetChildren()) do
+            if (initiatedByMe and pad:GetAttribute("Initiator") == lp.UserId)
+                or pad:GetAttribute("NumPlayersOnPad") == 0 then
+                return pad
+            end
+        end
+    end
+    local function JoinDungeonStep()
+        local rep = RS:FindFirstChild("DungeonReplicationObjects")
+        if rep and rep:FindFirstChildWhichIsA("Folder") then return end -- đã ở trong dungeon
+        local menu = lp.PlayerGui:FindFirstChild("DungeonQueueSettingsMenu")
+        local menuOpen = menu ~= nil and menu.Enabled
+
+        if FR.accStart then
+            if not menuOpen then
+                local pad = DetectPadJoinDungeon()
+                if pad and pad.PrimaryPart then BnnToTarget(pad.PrimaryPart.CFrame * CFrame.new(0, 5, 0)) end
+            else
+                local pad = DetectPadJoinDungeon(true)
+                if not pad then return end
+                local count = pad:GetAttribute("NumPlayersOnPad") or 0
+                local diff = FR.difficulty or "Normal"
+                local changed = pad:FindFirstChild("DungeonSettingsChanged")
+                if not changed then return end
+                if pad:GetAttribute("Difficulty") ~= diff then changed:FireServer("Difficulty", diff) end
+                if count >= (FR.minPlayers or 2) then
+                    changed:FireServer("Start")
+                    task.wait(2)
+                end
+            end
+        elseif not menuOpen then
+            local plr = Players:FindFirstChild(FR.joinAccount or "")
+            local r = plr and plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+            if r then BnnToTarget(r.CFrame) end
+        end
+    end
+
+    -- =====================================================
+    -- DUNGEON (banana 11507-11844)
+    -- =====================================================
+    local function GetInfoDungeon(guid)
+        local rep = RS:FindFirstChild("DungeonReplicationObjects")
+        return rep and rep:FindFirstChild(guid, true)
+    end
+    local function GetCurrentFloor()
+        local guid = lp:GetAttribute("ExplorerGUID")
+        local info = guid and GetInfoDungeon(guid)
+        return info and info:GetAttribute("FloorId")
+    end
+    local function GetHightFloor()
+        local guid = lp:GetAttribute("ExplorerGUID")
+        local info = guid and GetInfoDungeon(guid)
+        local p = info and info.Parent and info.Parent.Parent
+        return p and p:GetAttribute("CurrentExploredLevel")
+    end
+    local function IsPointInsideModel(model, point)
+        if not model or not model:IsA("Model") then return false end
+        local cf, size = model:GetBoundingBox()
+        local rel, half = cf:PointToObjectSpace(point), size * 0.5
+        return math.abs(rel.X) <= half.X and math.abs(rel.Y) <= half.Y and math.abs(rel.Z) <= half.Z
+    end
+    local function CurrentFloorModel()
+        local floor = GetHightFloor()
+        local dungeon = workspace.Map:FindFirstChild("Dungeon")
+        return floor and dungeon and dungeon:FindFirstChild(tostring(floor))
+    end
+    local function DetectMobDungeon()
+        local hrp = Hrp()
+        local model = hrp and CurrentFloorModel()
+        if not model then return nil end
+        local best, bestDist = nil, math.huge
+        for _, m in ipairs(workspace.Enemies:GetChildren()) do
+            if MobAlive(m) and m.Name ~= "Blank Buddy" and IsPointInsideModel(model, m.HumanoidRootPart.Position) then
+                local d = (m.HumanoidRootPart.Position - hrp.Position).Magnitude
+                if d < bestDist then best, bestDist = m, d end
+            end
+        end
+        return best
+    end
+    local function DetectPropHitboxPlaceholder()
+        local hrp = Hrp()
+        local model = hrp and CurrentFloorModel()
+        if not model then return nil end
+        local best, bestDist = nil, math.huge
+        for _, m in ipairs(workspace.Enemies:GetChildren()) do
+            if MobAlive(m) and m.Name == "PropHitboxPlaceholder"
+                and IsPointInsideModel(model, m.HumanoidRootPart.Position) then
+                local d = (m.HumanoidRootPart.Position - hrp.Position).Magnitude
+                if d < bestDist then best, bestDist = m, d end
+            end
+        end
+        return best
+    end
+
+    -- Thẻ buff: ExplorerBuffs (banana 11606-11646)
+    local DisplayNameToKey, CardNames = {}, {}
+    local function StripFont(s) return (s:gsub("<.->", "")) end
+    do
+        local ok, buffs = pcall(function() return require(RS.DungeonShared.ExplorerBuffs) end)
+        if ok and type(buffs) == "table" and buffs.ExplorerBuffs then
+            for key, b in pairs(buffs.ExplorerBuffs) do
+                if b.DisplayName then DisplayNameToKey[StripFont(b.DisplayName)] = key end
+            end
+            for _, key in ipairs({ "Lifesteal", "AllCooldown", "AttackSpeedMultiplier", "FruitTAPCooldown", "Armor",
+                "Sniper", "Overflow", "Gun", "Sword", "Melee", "Fruit", "Defense" }) do
+                local b = buffs.ExplorerBuffs[key]
+                if b and b.DisplayName then table.insert(CardNames, StripFont(b.DisplayName)) end
+            end
+        else
+            WarnOnce("noBuffs", "Không đọc được DungeonShared.ExplorerBuffs, Select Card Priority sẽ trống.")
+        end
+    end
+    local function IsSkillCooldown(key)
+        if not key or not key:find("Cooldown") then return false end
+        return key:find("ZCooldown") ~= nil or key:find("XCooldown") ~= nil
+            or key:find("CCooldown") ~= nil or key:find("VCooldown") ~= nil
+    end
+    local function Fire(button)
+        local n = 0
+        if getconnections then
+            for _, c in pairs(getconnections(button.Activated)) do
+                pcall(c.Function)
+                n = n + 1
+            end
+        end
+        return n > 0
+    end
+    -- AutoPickDungeonCard (banana 11673-11712)
+    local function AutoPickDungeonCard()
+        local priority = FR.cards or {}
+        local bestRank, bestButton, all = math.huge, nil, {}
+        for _, gui in ipairs(lp.PlayerGui:GetChildren()) do
+            local nameLabel = gui:FindFirstChild("DisplayName", true)
+            local desc = gui:FindFirstChild("BuffDescription", true)
+            local button = gui:FindFirstChildWhichIsA("TextButton", true)
+            if nameLabel and desc and button and nameLabel:IsA("TextLabel") then
+                local key = DisplayNameToKey[StripFont(nameLabel.Text)]
+                if key and not IsSkillCooldown(key) then
+                    for rank, display in ipairs(priority) do
+                        if DisplayNameToKey[display] == key then
+                            if rank < bestRank then bestRank, bestButton = rank, button end
+                            break
+                        end
+                    end
+                    table.insert(all, button)
+                end
+            end
+        end
+        if bestButton then return Fire(bestButton) end
+        if #all > 0 then return Fire(all[math.random(1, #all)]) end
+        return false
+    end
+
+    -- ShootM1 của banana (6202-6270), dùng cho vũ khí Gun không phải Dragonstorm
+    local function ShootM1(mob)
+        task.spawn(function()
+            pcall(function()
+                local gunTool = NameWeapon("Gun")
+                local char = lp.Character
+                local gun = gunTool and char and char:FindFirstChild(gunTool.Name)
+                if not gun then return end
+                local util = require(RS.Modules.CombatUtil)
+                if util:IsGunReloading(gun) then return end
+                local r = mob:FindFirstChild("HumanoidRootPart")
+                if not r then return end
+                if gun.Name == "Skull Guitar" then
+                    gun.RemoteEvent:FireServer("TAP", r.Position)
+                elseif getupvalues and debug and debug.getupvalue and debug.setupvalue then
+                    local fn = getupvalues(require(RS.Controllers.CombatController).Attack)[9]
+                    local a, b, c, d, e, f, g = debug.getupvalue(fn, 15), debug.getupvalue(fn, 13),
+                        debug.getupvalue(fn, 16), debug.getupvalue(fn, 17), debug.getupvalue(fn, 14),
+                        debug.getupvalue(fn, 12), debug.getupvalue(fn, 18)
+                    local y = f * b
+                    local p = ((e * b + f * a) % c * c + y) % d
+                    e = math.floor(p / c)
+                    f = p - e * c
+                    g = g + 1
+                    debug.setupvalue(fn, 15, a); debug.setupvalue(fn, 13, b); debug.setupvalue(fn, 16, c)
+                    debug.setupvalue(fn, 17, d); debug.setupvalue(fn, 14, e); debug.setupvalue(fn, 12, f)
+                    debug.setupvalue(fn, 18, g)
+                    RS.Remotes.Validator2:FireServer(math.floor(p / d * 16777215), g)
+                    local shoot = RS.Modules.Net:FindFirstChild("RE/ShootGunEvent")
+                    if gun.Name == "Cannon" then
+                        shoot:FireServer(mob)
+                    else
+                        shoot:FireServer(r.Position, { r })
+                    end
+                else
+                    WarnOnce("noGunUpvalue", "Executor không hỗ trợ getupvalues/debug.setupvalue nên không bắn M1 súng được.")
+                    return
+                end
+                local cd = gun:FindFirstChild("Cooldown")
+                task.wait(cd and cd.Value or 0.3)
+            end)
+        end)
+    end
+
+    -- ClickM1Dungeon (banana 6149): Blox Fruit → UseFruitM1, còn lại AttackFunction(30)
+    local function ClickM1Dungeon(mob, wide)
+        if not mob or not mob.Parent then return end
+        if FR.dungeonWeapon == "Blox Fruit" and UseFruitM1(mob) then return end
+        AttackFunction(wide and 80 or 30)
+    end
+
+    -- Một lượt đánh mục tiêu trong dungeon; trả về false khi phải thoát vòng
+    local function HitDungeonTarget(mob)
+        local cat = FR.dungeonWeapon or "Melee"
+        EquipCategory(cat)
+        local r = mob:FindFirstChild("HumanoidRootPart")
+        if not r then return false end
+        if cat == "Gun" then
+            local gun = NameWeapon("Gun")
+            if gun and gun.Name == "Dragonstorm" then
+                local spam = getgenv().PhongSpamDragonstorm
+                if spam then spam(r) end
+            else
+                ShootM1(mob)
+            end
+        else
+            ClickM1Dungeon(mob)
+        end
+        SizePart(mob)
+        if cat == "Blox Fruit" then
+            BnnToTarget(r.CFrame * CFrame.new(-7, 12, 0))
+        else
+            BnnToTarget(r.CFrame * CFrame.new(10, 20, 0))
+        end
+        return true
+    end
+
+    local function AutoAttackDungeonStep()
+        local hum = Hum()
+        if not hum or hum.Health <= 0 then return end
+        local cur, high = GetCurrentFloor(), GetHightFloor()
+        if not cur or not high then return end
+
+        if cur ~= high then
+            -- chưa ở tầng cao nhất: bay tới cổng thoát của tầng trước để lên tầng
+            FR.nextFloorFlag = true
+            local prev = workspace.Map.Dungeon:FindFirstChild(tostring(high - 1))
+            local exit = prev and prev:FindFirstChild("ExitTeleporter")
+            local root = exit and exit:FindFirstChild("Root")
+            if root and root:FindFirstChild("TouchInterest") then
+                if lp:DistanceFromCharacter(root.Position) > 15 then
+                    task.wait(1)
+                    BnnToTarget(root.CFrame * CFrame.new(0, 5, 0))
+                else
+                    task.wait(3)
+                end
+            end
+            return
+        end
+        if FR.nextFloorFlag then
+            CancelFlightOnly() -- banana: TweenManager.CancelCurrent()
+            FR.nextFloorFlag = false
+        end
+
+        local mob, prop = DetectMobDungeon(), DetectPropHitboxPlaceholder()
+        if not mob or not MobAlive(mob) then return end
+
+        local function stillHere()
+            local c = GetCurrentFloor()
+            return FR.attackDungeon and not Window.Destroyed and c ~= nil and c == GetHightFloor()
+        end
+        local function alive() local h = Hum() return h ~= nil and h.Health > 0 end
+
+        if prop then
+            -- có vật cản PropHitboxPlaceholder: đập nó trước
+            repeat
+                task.wait()
+                if not stillHere() or not MobAlive(prop) then break end
+                if not HitDungeonTarget(prop) then break end
+            until not alive()
+        else
+            repeat
+                task.wait()
+                if not stillHere() or not MobAlive(mob) then break end
+                if not HitDungeonTarget(mob) then break end
+            until not alive() or DetectPropHitboxPlaceholder() ~= nil
+        end
+    end
+
+    -- =====================================================
+    -- GIAO DIỆN — đúng thứ tự tab "Fruits and Raid,Dunge" của banana
+    -- =====================================================
+    local function AddToggle(section, name, desc, callback)
+        section:CreateToggle({ Name = name, Desc = desc, Default = false, Callback = callback })
+        if desc then section:CreateLabel({ Name = "   " .. desc }) end
+    end
+    local function AddButton(section, name, callback)
+        local function run()
+            local ok, err = pcall(callback)
+            if not ok then Notify(name .. ": lỗi " .. tostring(err)) end
+        end
+        local made = false
+        if type(section.CreateActionButton) == "function" then
+            made = pcall(function()
+                section:CreateActionButton({
+                    Name = name, Callback = run,
+                    Height = 36, ButtonWidth = 88, ButtonHeight = 26, TextSize = 11,
+                })
+            end)
+        end
+        if not made then section:CreateButton({ Name = name, Callback = run }) end
+    end
+
+    -- Thư viện chưa có SetOptions: tìm khung theo tên rồi dựng lại ở cùng vị trí (giống Refresh Player của Sea Event)
+    local function FindBoxHolder(className, title)
+        local roots = {}
+        pcall(function() if gethui then table.insert(roots, gethui()) end end)
+        table.insert(roots, game:GetService("CoreGui"))
+        table.insert(roots, lp:FindFirstChildOfClass("PlayerGui"))
+        for _, root in ipairs(roots) do
+            for _, d in ipairs(root:GetDescendants()) do
+                if d.Name == className and d:IsA("Frame") then
+                    local header = d:FindFirstChild("SelectionHeader")
+                    if header then
+                        for _, t in ipairs(header:GetDescendants()) do
+                            if t:IsA("TextLabel") and t.Text == title then return d end
+                        end
+                    end
+                end
+            end
+        end
+        return nil
+    end
+    local function RebuildBox(className, title, build)
+        local old = FindBoxHolder(className, title)
+        if not old then
+            Notify("Không tìm thấy khung " .. title .. " để làm mới.")
+            return
+        end
+        local order = old.LayoutOrder
+        old.Name = className .. "Old"
+        build()
+        local new = FindBoxHolder(className, title)
+        if new then new.LayoutOrder = order end
+        old:Destroy()
+    end
+
+    -- Hộp chọn nhiều; thư viện cũ không có thì rơi về các công tắc riêng (giữ thứ tự chọn)
+    local function AddMulti(section, name, options, defaults, onChange, height)
+        if type(section.CreateMultiSelectionBox) == "function" then
+            return section:CreateMultiSelectionBox({
+                Name = name, Options = options, Defaults = defaults, Height = height or 150,
+                Callback = function(list) onChange(list) end,
+            })
+        end
+        local picked = {}
+        for _, o in ipairs(options) do
+            section:CreateToggle({
+                Name = name .. ": " .. o, Default = table.find(defaults or {}, o) ~= nil,
+                Callback = function(on)
+                    local idx = table.find(picked, o)
+                    if on and not idx then table.insert(picked, o) end
+                    if not on and idx then table.remove(picked, idx) end
+                    onChange(table.clone(picked))
+                end,
+            })
+        end
+    end
+
+    -- ---------- Devil Fruit ----------
+    do
+        local DevilFruitSection = FruitRaidTab:CreateSection("Devil Fruit")
+
+        AddToggle(DevilFruitSection, "Random Devil Fruit", nil,
+            function(on) Loop("randomFruit", on, 0.5, RandomFruitStep) end)
+        AddToggle(DevilFruitSection, "Auto Store Fruit", nil,
+            function(on)
+                Loop("storeFruit", on, 0.5, function()
+                    StoreFruit(lp.Backpack)
+                    StoreFruit(lp.Character)
+                end)
+            end)
+        BuildFruitLists()
+        AddMulti(DevilFruitSection, "Blox Fruit Sniper Shop", fruitNames, nil, function(list)
+            local set = {}
+            for _, n in ipairs(list) do set[n] = true end
+            FR.sniperSet = set
+        end, 170)
+        AddToggle(DevilFruitSection, "Buy Blox Fruit Sniper Shop", nil,
+            function(on) Loop("sniperBuy", on, 0.5, BuyFruitShop) end)
+    end
+
+    -- ---------- Raids ----------
+    do
+        local RaidsSection = FruitRaidTab:CreateSection("Raids")
+
+        local raidList = {}
+        pcall(function()
+            for _, group in pairs(require(RS.Raids)) do
+                if type(group) == "table" then
+                    for _, name in pairs(group) do
+                        if type(name) == "string" and not table.find(raidList, name) then table.insert(raidList, name) end
+                    end
+                end
+            end
+        end)
+        if #raidList == 0 then
+            raidList = { "Flame", "Ice", "Quake", "Light", "Dark", "Spider", "Rumble", "Magma", "Buddha", "Sand", "Phoenix", "Dough" }
+            WarnOnce("noRaids", "Không đọc được ReplicatedStorage.Raids, dùng danh sách raid mặc định.")
+        end
+        RaidsSection:CreateSelectionBox({
+            Name = "Select Raid", Options = raidList, Placeholder = "Select Raid", Height = 150,
+            Callback = function(o) FR.raid = o end,
+        })
+        AddToggle(RaidsSection, "Get Fruit In Inventory Low Beli", nil,
+            function(on) FR.lowBeli = on == true end)
+        AddToggle(RaidsSection, "Auto Raid", nil, function(on)
+            if on then FR.buychip = true end
+            Loop("autoRaid", on, 0, AutoRaidStep)
+        end)
+        AddToggle(RaidsSection, "Hop Sever Raid", nil, function(on)
+            FR.hopRaid = on == true
+            if FR.hopRaid and not FR.autoRaid then Notify("Turn On Auto Raid Plz") end
+        end)
+        AddToggle(RaidsSection, "Auto Awake Fruit", nil, function(on)
+            Loop("awake", on, 0.5, function()
+                CommF:InvokeServer("Awakener", "Check")
+                CommF:InvokeServer("Awakener", "Awaken")
+            end)
+        end)
+    end
+
+    -- ---------- Multi Raid ----------
+    do
+        local MultiRaidsSection = FruitRaidTab:CreateSection("Multi Raid")
+
+        local function BuildMultiPlayerBox()
+            return AddMulti(MultiRaidsSection, "Select Player Multi Raid", DetectNamePlayer(), FR.multiPlayers,
+                function(list) FR.multiPlayers = list end)
+        end
+        BuildMultiPlayerBox()
+        AddButton(MultiRaidsSection, "Refresh Player", function()
+            if type(MultiRaidsSection.CreateMultiSelectionBox) ~= "function" then return end
+            RebuildBox("MultiSelectionBox", "Select Player Multi Raid", BuildMultiPlayerBox)
+        end)
+        AddToggle(MultiRaidsSection, "Account Buy Chip", nil, function(on) FR.accBuyChip = on == true end)
+        AddToggle(MultiRaidsSection, "Account Pick Slot Raid", nil, function(on) FR.accPickSlot = on == true end)
+        AddToggle(MultiRaidsSection, "Auto Multi Raid", nil, function(on)
+            Loop("multiRaid", on, 0.1, MultiRaidStep)
+        end)
+    end
+
+    -- ---------- Join Dungeon ----------
+    do
+        local DungeonJoinSection = FruitRaidTab:CreateSection("Join Dungeon")
+
+        local function BuildJoinBox()
+            return DungeonJoinSection:CreateSelectionBox({
+                Name = "Select Account Join", Options = DetectNamePlayer(), Placeholder = "Select Account Join",
+                Height = 130, Default = FR.joinAccount,
+                Callback = function(o) FR.joinAccount = o end,
+            })
+        end
+        BuildJoinBox()
+        AddButton(DungeonJoinSection, "Refresh Player", function()
+            RebuildBox("SelectionBox", "Select Account Join", BuildJoinBox)
+        end)
+        DungeonJoinSection:CreateSlider({
+            Name = "Min Player Join Dungeon", Min = 0, Max = 4, Default = 2,
+            Callback = function(v) FR.minPlayers = math.floor(v) end,
+        })
+        DungeonJoinSection:CreateSelectionBox({
+            Name = "Select Difficulty", Options = { "Normal", "Hard", "Challenge" },
+            Placeholder = "Select Difficulty", Height = 110, Default = "Normal",
+            Callback = function(o) FR.difficulty = o or "Normal" end,
+        })
+        AddToggle(DungeonJoinSection, "Account Start Dungeon", "Account Start Dungeon",
+            function(on) FR.accStart = on == true end)
+        AddToggle(DungeonJoinSection, "Auto Join Dungeon", "Auto Join Dungeon",
+            function(on) Loop("autoJoin", on, 0, JoinDungeonStep) end)
+    end
+
+    -- ---------- Dungeon ----------
+    do
+        local DungeonSection = FruitRaidTab:CreateSection("Dungeon")
+
+        DungeonSection:CreateSelectionBox({
+            Name = "Select Weapon Dungeon", Options = { "Melee", "Sword", "Blox Fruit", "Gun" },
+            Placeholder = "Select Weapon Dungeon", Height = 120, Default = "Melee",
+            Callback = function(o) FR.dungeonWeapon = o or "Melee" end,
+        })
+        -- Select Card Priority: thứ tự bấm chọn = thứ tự ưu tiên (hộp chọn nhiều giữ thứ tự)
+        AddMulti(DungeonSection, "Select Card Priority", CardNames, nil, function(list) FR.cards = list end, 170)
+        AddToggle(DungeonSection, "Auto Attack Dungeon", "Auto Attack Mob and go next Floor",
+            function(on) Loop("attackDungeon", on, 0, AutoAttackDungeonStep) end)
+        AddToggle(DungeonSection, "Auto Pick Card Dungeon", nil,
+            function(on) Loop("pickCard", on, 0, AutoPickDungeonCard) end)
+    end
+end
 
 
 -- STARTUP
