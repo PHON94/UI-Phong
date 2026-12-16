@@ -1,6 +1,52 @@
-local Library = loadstring(game:HttpGet(
-    "https://raw.githubusercontent.com/PHON94/UI-Phong/refs/heads/main/PhongUI%20(1).lua"
-))()
+-- Thu nhỏ giao diện: sửa vài hằng số kích thước của PhongUI ngay lúc tải (tab 36→30, hàng toggle 38→32,
+-- nút 36→30, ô chọn 40→34, slider 58→52, thanh bên hẹp lại). Mẫu nào không khớp (thư viện đã đổi) thì bỏ qua,
+-- hỏng hẳn thì tải bản gốc, nên không làm hub không chạy được.
+local Library = (function()
+    local URL = "https://raw.githubusercontent.com/PHON94/UI-Phong/refs/heads/main/PhongUI%20(1).lua"
+    local raw = game:HttpGet(URL)
+    local COMPACT = {
+        { [==[BackgroundTransparency = tabStagingEnabled and 1 or 0.2,
+            Size = UDim2.new(1, 0, 0, 36),]==], [==[BackgroundTransparency = tabStagingEnabled and 1 or 0.2,
+            Size = UDim2.new(1, 0, 0, 30),]==], false },
+        { [==[local tabText = textLabel(tabButton, tabName, 12,]==], [==[local tabText = textLabel(tabButton, tabName, 11,]==], false },
+        { [==[math.floor(width * 0.215)]==], [==[math.floor(width * 0.19)]==], true },
+        { [==[local value = control.Default == true
+                local row = make("Frame", {
+                    BackgroundColor3 = theme.Surface2,
+                    BorderSizePixel = 0,
+                    Size = UDim2.new(1, 0, 0, 38),]==], [==[local value = control.Default == true
+                local row = make("Frame", {
+                    BackgroundColor3 = theme.Surface2,
+                    BorderSizePixel = 0,
+                    Size = UDim2.new(1, 0, 0, 32),]==], false },
+        { [==[tostring(control.Name or "Button"), 36)]==], [==[tostring(control.Name or "Button"), 30)]==], false },
+        { [==[local compactHeight = 40]==], [==[local compactHeight = 34]==], true },
+        { [==[Size = UDim2.new(1, 0, 0, 58),]==], [==[Size = UDim2.new(1, 0, 0, 52),]==], false },
+        { [==[Position = UDim2.fromOffset(11, 37),]==], [==[Position = UDim2.fromOffset(11, 33),]==], false },
+        { [==[math.clamp(tonumber(control.Height) or 48, 36, 68)]==], [==[math.clamp(tonumber(control.Height) or 40, 28, 68)]==], false },
+        { [==[math.clamp(tonumber(control.ButtonHeight) or 36, 26, rowHeight - 8)]==], [==[math.clamp(tonumber(control.ButtonHeight) or 28, 20, rowHeight - 8)]==], false },
+        { [==[math.clamp(tonumber(control.ButtonWidth) or 122, 88, 180)]==], [==[math.clamp(tonumber(control.ButtonWidth) or 100, 70, 180)]==], false },
+        { [==[math.max(88, math.floor(availableWidth * 0.34))]==], [==[math.max(70, math.floor(availableWidth * 0.34))]==], false },
+    }
+    local src = raw
+    for _, p in ipairs(COMPACT) do
+        local from, to = string.find(src, p[1], 1, true)
+        if from then
+            src = string.sub(src, 1, from - 1) .. p[2] .. string.sub(src, to + 1)
+            while p[3] do
+                local nf, nt = string.find(src, p[1], from + #p[2], true)
+                if not nf then break end
+                src = string.sub(src, 1, nf - 1) .. p[2] .. string.sub(src, nt + 1)
+                from = nf
+            end
+        end
+    end
+    local fn = loadstring(src)
+    local ok, lib = false, nil
+    if fn then ok, lib = pcall(fn) end
+    if ok and type(lib) == "table" then return lib end
+    return loadstring(raw)()
+end)()
 
 local Window = Library:CreateWindow({
     Title             = "PhongdzHub",
@@ -11,13 +57,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-    OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {2, 1, 2, 2, 2, 2},
-    TabBatchDelay       = 10,
-    TabRevealStagger    = 10,
 })
 
 -- SERVICES
@@ -5884,7 +5923,7 @@ do
             made = pcall(function()
                 section:CreateActionButton({
                     Name = name, Callback = run,
-                    Height = 36, ButtonWidth = 88, ButtonHeight = 26, TextSize = 11,
+                    Height = 30, ButtonWidth = 72, ButtonHeight = 22, TextSize = 11,
                 })
             end)
         end
@@ -8024,7 +8063,7 @@ do
             made = pcall(function()
                 section:CreateActionButton({
                     Name = name, Callback = run,
-                    Height = 36, ButtonWidth = 88, ButtonHeight = 26, TextSize = 11,
+                    Height = 30, ButtonWidth = 72, ButtonHeight = 22, TextSize = 11,
                 })
             end)
         end
