@@ -1,6 +1,7 @@
 --[[
-    PhongUI Aurora Crystal v1.19
+    PhongUI Aurora Crystal v1.20
     UI-only library for Roblox Studio experiences you own or are authorized to develop.
+    v1.20: Improves text readability with brighter muted labels and subtle dark text outlines.
     v1.19: Adds a multi-selection glass box for selecting multiple sea events.
     v1.18: Adds a collapsible multi-group Skill Selector UI with X/C/Z/V/F selection states.
     v1.17: Adds per-wave tab batch sizing during the cinematic intro (e.g. 3 tabs, then 5).
@@ -44,7 +45,7 @@ local Themes = {
         Surface = Color3.fromRGB(20, 24, 48),
         Surface2 = Color3.fromRGB(32, 37, 68),
         Text = Color3.fromRGB(246, 249, 255),
-        Muted = Color3.fromRGB(170, 183, 218),
+        Muted = Color3.fromRGB(207, 218, 243),
         Accent = Color3.fromRGB(62, 224, 255),
         Accent2 = Color3.fromRGB(164, 91, 255),
         Stroke = Color3.fromRGB(111, 133, 230),
@@ -54,7 +55,7 @@ local Themes = {
         Surface = Color3.fromRGB(25, 28, 38),
         Surface2 = Color3.fromRGB(34, 38, 51),
         Text = Color3.fromRGB(245, 246, 250),
-        Muted = Color3.fromRGB(160, 165, 180),
+        Muted = Color3.fromRGB(207, 213, 229),
         Accent = Color3.fromRGB(115, 139, 255),
         Accent2 = Color3.fromRGB(89, 103, 190),
         Stroke = Color3.fromRGB(76, 84, 120),
@@ -64,7 +65,7 @@ local Themes = {
         Surface = Color3.fromRGB(19, 37, 34),
         Surface2 = Color3.fromRGB(27, 49, 44),
         Text = Color3.fromRGB(235, 250, 243),
-        Muted = Color3.fromRGB(148, 184, 169),
+        Muted = Color3.fromRGB(197, 225, 212),
         Accent = Color3.fromRGB(49, 220, 157),
         Accent2 = Color3.fromRGB(36, 155, 129),
         Stroke = Color3.fromRGB(66, 137, 116),
@@ -74,7 +75,7 @@ local Themes = {
         Surface = Color3.fromRGB(29, 22, 43),
         Surface2 = Color3.fromRGB(42, 29, 58),
         Text = Color3.fromRGB(250, 242, 255),
-        Muted = Color3.fromRGB(186, 159, 205),
+        Muted = Color3.fromRGB(222, 202, 239),
         Accent = Color3.fromRGB(232, 82, 255),
         Accent2 = Color3.fromRGB(91, 128, 255),
         Stroke = Color3.fromRGB(132, 79, 163),
@@ -86,6 +87,18 @@ local function make(className, props, parent)
     for key, value in pairs(props or {}) do
         object[key] = value
     end
+
+    -- A subtle dark outline separates text from bright game-world details
+    -- showing through the translucent glass panels.
+    if className == "TextLabel" or className == "TextButton" then
+        if not props or props.TextStrokeColor3 == nil then
+            object.TextStrokeColor3 = Color3.fromRGB(3, 6, 16)
+        end
+        if not props or props.TextStrokeTransparency == nil then
+            object.TextStrokeTransparency = 0.62
+        end
+    end
+
     object.Parent = parent
     return object
 end
@@ -4029,7 +4042,7 @@ function PhongUI:CreateWindow(options)
 end
 
 function PhongUI:GetVersion()
-    return "1.19-AuroraCrystal-MultiSelection"
+    return "1.20-AuroraCrystal-TextContrast"
 end
 
 function PhongUI:GetThemes()
