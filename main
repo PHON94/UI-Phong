@@ -57,13 +57,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-    OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {2, 1, 2, 2, 2, 2},
-    TabBatchDelay       = 10,
-    TabRevealStagger    = 10,
 })
 
 -- SERVICES
@@ -4408,11 +4401,15 @@ do
                     RV.Hop()
                 end
             else
-                local temple = GetTemple()
-                if not temple then
-                    BnnToTarget(TRIAL_DOOR_CF)
+                -- Vào Temple of Time giống Auto Trial: RaceV4Progress → NPC Mysterious Force → Teleport.
+                -- Banana bay thẳng tới cửa, nhưng cửa chỉ tới được sau khi đã được đưa vào Temple.
+                if not InTempleArea() then
+                    GoToTemple()
                     return
                 end
+                local temple = GetTemple()
+                if not temple then return end -- đã tới nơi, chờ Temple load xong
+                SetStatus("Pull Lever: 🧲 Đi gạt cần")
                 local lever = temple.Lever
                 local z = lever.Lever.CFrame.Z
                 if z > RV.LEVER_CF.Z + 0.2 or z < RV.LEVER_CF.Z - 0.2 then
