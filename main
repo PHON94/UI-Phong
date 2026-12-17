@@ -57,13 +57,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-   OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {2, 1, 2, 2, 2, 2},
-    TabBatchDelay       = 10,
-    TabRevealStagger    = 10,
 })
 
 -- SERVICES
@@ -2611,23 +2604,28 @@ do
         end,
     })
 
+    -- Buso (banana 6589-6606): thiếu cả _BusoLayer1 lẫn HasBuso thì bật lại. Chạy mỗi 0.5s nên hồi sinh xong bật lại ngay.
+    function SF.BusoStep()
+        local char = lp.Character
+        if not char then return end
+        local hasLayer = false
+        for _, c in ipairs(char:GetChildren()) do
+            if string.match(c.Name, "_BusoLayer1") then hasLayer = true break end
+        end
+        if not hasLayer and not char:FindFirstChild("HasBuso") then
+            CommF:InvokeServer("Buso")
+            task.wait(1)
+        end
+    end
+
     SFSection:CreateToggle({
         Name = "Auto Turn On Buso", Default = true,
-        Callback = function(on)
-            Run("buso", on, 1, function()
-                local char = lp.Character
-                if not char then return end
-                local hasLayer = false
-                for _, c in ipairs(char:GetChildren()) do
-                    if string.match(c.Name, "_BusoLayer1") then hasLayer = true break end
-                end
-                if not hasLayer and not char:FindFirstChild("HasBuso") then
-                    CommF:InvokeServer("Buso")
-                    task.wait(2)
-                end
-            end)
-        end,
+        Callback = function(on) Run("buso", on, 0.5, SF.BusoStep) end,
     })
+    -- Toggle mặc định BẬT nhưng thư viện UI không gọi Callback lúc tạo, nên trước đây vòng lặp không chạy
+    -- cho tới khi bấm tắt rồi bật lại. Khởi động luôn vòng Buso ở đây (reset token để chạy lại được khi execute lần nữa).
+    SF.run.buso = nil
+    Run("buso", true, 0.5, SF.BusoStep)
 
     SFSection:CreateToggle({
         Name = "Auto Turn On Observation", Default = false,
