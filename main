@@ -57,13 +57,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-   OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {2, 1, 2, 2, 2, 2},
-    TabBatchDelay       = 10,
-    TabRevealStagger    = 10,
 })
 
 -- SERVICES
@@ -87,6 +80,7 @@ StackFarmTab = Window:CreateTab("Stack Farm") -- biến global: hub sát giới 
 FruitRaidTab = Window:CreateTab("Fruits and Raid,Dunge") -- biến global, đứng sau Stack Farm như banana
 local SeaEventTab     = Window:CreateTab("Sea Event")
 local V4Tab          = Window:CreateTab("V4")
+GetItemsTab = Window:CreateTab("Get and Upgrade Items") -- biến global: hub sát giới hạn 200 biến local
 
 
 -- SHARED UTILS
@@ -1135,7 +1129,7 @@ do
     end
 
     -- HopToRandomServer: server khác, chưa thử, số người <= MaxPlayers - 2, chọn ngẫu nhiên
-    -- (bản gốc còn lọc theo Settings["Hop Server Region"], file Status không có phần cài đặt đó nên bỏ)
+    -- (lọc theo vùng: đọc getgenv().PhongSF.region, chọn ở tab Setting Farm → Server Hop)
     local function HopToRandomServer(maxCount)
         local limit = maxCount or (Players.MaxPlayers - 2)
         local tried = getgenv().__PHONG_HopTried or {}
@@ -1143,8 +1137,11 @@ do
 
         local candidates = {}
         for jobId, info in pairs(GetServerList()) do
+            local region = (getgenv().PhongSF or {}).region
+            local regionOk = not region or region == "Any"
+                or (type(info) == "table" and string.find(tostring(info.Region), region, 1, true) == 1)
             if jobId ~= game.JobId and not tried[jobId] and type(info) == "table"
-                and type(info.Count) == "number" and info.Count <= limit then
+                and type(info.Count) == "number" and info.Count <= limit and regionOk then
                 table.insert(candidates, jobId)
             end
         end
@@ -1169,7 +1166,7 @@ do
             task.spawn(function()
                 Notify("Hop Server: chờ " .. hopDelay .. "s rồi đổi server.")
                 while hopRunning and not Window.Destroyed do
-                    task.wait(hopDelay)
+                    task.wait((getgenv().PhongSF or {}).hopDelay or hopDelay)
                     if not hopRunning then break end
                     Notify("Hop Server...")
                     HopToRandomServer()
@@ -1183,7 +1180,11 @@ do
         Min      = 1,
         Max      = 30,
         Default  = 5,
-        Callback = function(v) hopDelay = math.max(1, math.floor(v)) end,
+        Callback = function(v)
+            hopDelay = math.max(1, math.floor(v))
+            getgenv().PhongSF = getgenv().PhongSF or {}
+            getgenv().PhongSF.hopDelay = hopDelay
+        end,
     })
 
     -- HopLessAll: duyệt danh sách server công khai của Roblox, vào server có <= 3 người.
@@ -2429,6 +2430,12 @@ local function BnnToTarget(P, precise, instant)
         return
     end
 
+    -- Use Portal Teleport (banana toTarget line 20077-20097): đích cách xa >= 3000 studs mà có điểm portal trong 3000 studs
+    -- quanh đích thì dùng trái Portal-Portal nhảy tới điểm đó rồi mới bay tiếp. Không dùng khi đang né skill / bay Y vì máu thấp.
+    if SF and SF.usePortal and SF.PortalTeleport and not SF.lowHP and not getgenv().ReadyToDodge then
+        if SF.PortalTeleport(P, hrp) then return end
+    end
+
     -- Gần đích thì snap thẳng (file gốc: ngưỡng 50, hoặc 8 khi precise)
     if (P.Position - hrp.Position).Magnitude < (precise and 8 or 50) then
         CancelFlightOnly()
@@ -2457,7 +2464,7 @@ end
 --   Time Hop Server (nằm ở tab Status).
 -- Chưa port (hub chưa có tính năng mà các setting này điều khiển):
 --   Kill Aura Only Raid And Volcano + Time Delay Kill (chỉ dùng trong farm Raid và Volcano của banana),
---   Use Portal Teleport + Reset Teleport [Beta] (nằm sâu trong toTarget/TweenBypass của banana).
+--   Reset Teleport [Beta] (file banana đã gửi không có mục này). Use Portal Teleport đã port ở bản này.
 -- =====================================================
 do
     local SF = getgenv().PhongSF or {}
@@ -2507,7 +2514,7 @@ do
     --   Select Weapon → Attack No Animation → [Kill Aura Only Raid/Volcano, Time Delay Kill: hub chưa có] → Auto Click →
     --   Kill Aura With DragonStorm → Buso → Observation → V4 → V3 → Auto Dodge Skill Mobs → Teleport Y if low health →
     --   % Health Player → Distance Teleport Y → Tween Safe if have Items → [Time Hop Server: nằm ở tab Status] →
-    --   [Use Portal Teleport: chưa có] → Bring Mob Count → Bring Mob → [Reset Teleport: chưa có] → Speed Tween
+    --   Use Portal Teleport → Bring Mob Count → Bring Mob → [Reset Teleport: chưa có] → Speed Tween
     -- Dòng nào ngoặc [] là mục banana có mà hub không có. Mục chỉ có ở hub (nhãn, AOE Range) đứng liền sau mục liên quan.
     -- =====================================================
     local SFSection = SettingFarmTab:CreateSection("Setting Farm")
@@ -2534,6 +2541,18 @@ do
                 Duration = 2,
             })
         end,
+    })
+
+    -- Hai mục này chỉ LƯU cờ vào getgenv().PhongSF (SF.killAuraOnlyRaid / SF.delayKill), giống banana lưu vào Settings.
+    -- Hub chưa có farm Raid/Volcano nào đọc chúng, nên bật chưa đổi hành vi cho tới khi vòng Raid/Volcano đọc các cờ này.
+    SF.delayKill = SF.delayKill or 5
+    SFSection:CreateToggle({
+        Name = "Kill Aura Only Volcano", Default = false,
+        Callback = function(on) SF.killAuraOnlyRaid = on == true end,
+    })
+    SFSection:CreateSlider({
+        Name = "Time Delay Kill", Min = 0, Max = 5, Default = 5,
+        Callback = function(v) SF.delayKill = v end,
     })
 
     SFSection:CreateToggle({
@@ -2598,16 +2617,28 @@ do
         end,
     })
 
+    -- Kill Aura With DragonStorm + Fast (RISK) (banana line 23132-23190): cả hai dùng chung một vòng đánh,
+    -- bản Fast chạy mỗi frame (task.wait()), bản thường chạy chậm hơn. Bật cả hai thì chỉ bản Fast bắn, tránh bắn đôi.
+    function SF.DragonAuraStep(fast)
+        if not fast and SF.dragonAuraFast then return end
+        local spam = getgenv().PhongSpamDragonstorm
+        if not spam or not (lp.Character and lp.Character:FindFirstChild("Dragonstorm")) then return end
+        local mob = NearestEnemy(150)
+        local part = mob and (mob.PrimaryPart or mob:FindFirstChild("HumanoidRootPart"))
+        if part then spam(part) end
+    end
+
     SFSection:CreateToggle({
         Name = "Kill Aura With DragonStorm", Default = false,
         Callback = function(on)
-            Run("dragonAura", on, 0.05, function()
-                local spam = getgenv().PhongSpamDragonstorm
-                if not spam or not (lp.Character and lp.Character:FindFirstChild("Dragonstorm")) then return end
-                local mob = NearestEnemy(150)
-                local part = mob and (mob.PrimaryPart or mob:FindFirstChild("HumanoidRootPart"))
-                if part then spam(part) end
-            end)
+            Run("dragonAura", on, 0.05, function() SF.DragonAuraStep(false) end)
+        end,
+    })
+
+    SFSection:CreateToggle({
+        Name = "Fast Kill Aura Dragon Storm (RISK)", Default = false,
+        Callback = function(on)
+            Run("dragonAuraFast", on, 0, function() SF.DragonAuraStep(true) end)
         end,
     })
 
@@ -2744,6 +2775,171 @@ do
         end,
     })
 
+    -- =====================================================
+    -- USE PORTAL TELEPORT — port từ banana: Runtime.data6 (bảng điểm portal, line 14869-14935),
+    -- Runtime.handler (kiểm tra skill C sẵn sàng, line 14973), Runtime.handler2 (bấm C rồi chọn điểm trong Gateway, line 15007),
+    -- khối trong toTarget (line 20077-20097). Chỉ chạy khi có trái Portal-Portal level > 200.
+    -- =====================================================
+    SF.portalPoints = {
+        Sea1 = {
+            Colosseum = Vector3.new(-2143.4133, 152.07433, -3025.5461),
+            Desert = Vector3.new(1330.683, 103.55368, 4489.306),
+            Fountain = Vector3.new(5420.3364, 431.04068, 4396.387),
+            Jungle = Vector3.new(-1340.2195, 136.02054, -101.374214),
+            ["Marine Fortress"] = Vector3.new(-5180.2383, 281.34344, 4383.0317),
+            ["Middle Town"] = Vector3.new(-703.1675, 9.5518875, 1575.1864),
+            ["Pirate Village"] = Vector3.new(-807.6621, 27.802052, 4119.3013),
+            Prison = Vector3.new(5270.5693, 163.50847, 844.7282),
+            Sky = Vector3.new(-4808.769, 721.32635, -2668.8179),
+            Snow = Vector3.new(1394.464, 39.044888, -1321.639),
+            ["Starter Island"] = Vector3.new(1038.2997, 112.136505, 1287.8345),
+            ["Starter Marine"] = Vector3.new(-3096.5193, 231.44356, 2087.5193),
+            Underwater = Vector3.new(61147.977, 20.57084, 1366.0984),
+            ["Upper Sky"] = Vector3.new(-7950.0366, 5815.6846, -1968.3374),
+            Volcano = Vector3.new(-5513.9785, 64.494316, 8577.4),
+        },
+        Sea2 = {
+            Cafe = Vector3.new(-382, 74, 356),
+            Colosseum = Vector3.new(-1836, 46, 1642),
+            ["Dark Arena"] = Vector3.new(3948, 13, -3479),
+            ["Docks 1"] = Vector3.new(-923, 8, 1810),
+            ["Docks 2"] = Vector3.new(-13, 39, 2708),
+            ["Docks 3"] = Vector3.new(-1944, 9, -2594),
+            ["Docks 4"] = Vector3.new(-5798, 1, -5021),
+            Doghouse = Vector3.new(-1984, 125, -82),
+            Graveyard = Vector3.new(-5710, 126, -775),
+            ["Haunted Ship"] = Vector3.new(937, 125, 32879),
+            Lab = Vector3.new(-5542, 335, -5924),
+            Lava = Vector3.new(-5280, 7, -5618),
+            Mansion = Vector3.new(-494, 339, 593),
+            Raid = Vector3.new(-6503, 251, -4495),
+            Remote = Vector3.new(4766, 8, 2911),
+            Skull = Vector3.new(-2956.2434, 123.39932, -9981.069),
+            Snow = Vector3.new(1210, 429, -4663),
+            ["Winter Castle"] = Vector3.new(5544.718, 60.139385, -6359.089),
+        },
+        Sea3 = {
+            ["Cake Land"] = Vector3.new(-2098.9705, 76.39494, -12128.359),
+            ["Chocolate Land"] = Vector3.new(379.13962, 130.206, -12720.84),
+            ["Great Tree"] = Vector3.new(4345.0938, 575.0524, -6159.0044),
+            ["Haunted Castle"] = Vector3.new(-9515.001, 149.18877, 5534.0503),
+            ["Hydra Arena"] = Vector3.new(5020.946, 174.08646, -2011.185),
+            ["Hydra Town"] = Vector3.new(5288.6216, 1011.6528, 392.4297),
+            ["Ice Cream Land"] = Vector3.new(-917.5485, 63.364143, -10858.696),
+            ["Peanut Land"] = Vector3.new(-2037.8002, 13.651118, -9948.202),
+            Port = Vector3.new(-342.43436, 23.831549, 5547.3457),
+            ["Sea Castle"] = Vector3.new(-5502.1787, 323.6709, -2863.4617),
+            ["Tiki Outpost"] = Vector3.new(-16456.463, 530.25195, 436.2318),
+            ["Turtle Center"] = Vector3.new(-12007.9795, 339.1555, -9178.58),
+            ["Turtle Entrance"] = Vector3.new(-10163.965, 340.29028, -8320.768),
+            ["Turtle Mansion"] = Vector3.new(-12538.422, 339.3936, -7817.071),
+            ["Turtle Mountain"] = Vector3.new(-12856.613, 852.7536, -10715.23),
+        },
+    }
+
+    -- Runtime.handler của banana: trả true khi skill C của Portal-Portal sẵn sàng; chưa cầm thì equip rồi trả false
+    function SF.PortalReady()
+        local data = lp:FindFirstChild("Data")
+        local fruit = data and data:FindFirstChild("DevilFruit")
+        if not fruit then return false end
+        if fruit.Value ~= "Portal-Portal" then return false end
+        local pg = lp:FindFirstChild("PlayerGui")
+        local main = pg and pg:FindFirstChild("Main")
+        local skills = main and main:FindFirstChild("Skills")
+        local c = skills and skills:FindFirstChild(fruit.Value)
+        c = c and c:FindFirstChild("C")
+        if c and c:IsA("Frame") then
+            local cooldown = c:FindFirstChild("Cooldown")
+            local title = c:FindFirstChild("Title")
+            if not cooldown or not title then return false end
+            local ready = title.TextColor3 == Color3.new(1, 1, 1)
+            if ready then
+                ready = cooldown.Size == UDim2.new(0, 0, 1, -1)
+                if not ready then
+                    return cooldown.Size == UDim2.new(1, 0, 1, -1)
+                end
+            end
+            return ready
+        end
+        local tool = HasChild("Portal-Portal")
+        if not tool then return false end
+        local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
+        if hum then hum:EquipTool(tool) end
+        return false
+    end
+
+    -- Runtime.handler2 của banana: equip trái, bấm C mở Gateway, bấm đúng nút của điểm đến (chờ Gateway tối đa 3s)
+    function SF.PortalUse(name)
+        local tool = HasChild("Portal-Portal")
+        local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
+        if not tool or not hum or type(getconnections) ~= "function" then return false end
+        hum:EquipTool(tool)
+        local main = lp.PlayerGui:FindFirstChild("Main")
+        local gateway = main and main:FindFirstChild("Gateway")
+        if not gateway then return false end
+        VirtualInput:SendKeyEvent(true, Enum.KeyCode.C, false, game)
+        VirtualInput:SendKeyEvent(false, Enum.KeyCode.C, false, game)
+        local untilT = tick() + 3
+        repeat task.wait(0.1) until gateway.Visible or tick() > untilT
+        if not gateway.Visible then return false end
+        local content = gateway:FindFirstChild("MainContent")
+        local list = content and content:FindFirstChild("ScrollingFrame")
+        local btn = list and list:FindFirstChild(tostring(name))
+        if not (btn and btn.MouseButton1Click) then return false end
+        for _, conn in pairs(getconnections(btn.MouseButton1Click)) do
+            pcall(function() conn.Function() end)
+        end
+        return true
+    end
+
+    -- Khối trong toTarget: trả true nếu đã dùng portal (caller kết thúc lượt bay này, lượt sau bay tiếp từ điểm mới).
+    -- Khác banana: thử các điểm portal gần ĐÍCH nhất trước (banana duyệt thứ tự pairs tùy ý), có khóa chống 2 luồng gọi cùng lúc.
+    function SF.PortalTeleport(P, hrp)
+        if SF.portalBusy then return true end
+        local tool = HasChild("Portal-Portal")
+        local lvl = tool and tool:FindFirstChild("Level")
+        if not lvl or lvl.Value <= 200 then return false end
+        local dist = (P.Position - hrp.Position).Magnitude
+        if dist < 3000 then return false end
+        local points = SF.portalPoints[workspace:GetAttribute("MAP")]
+        if not points then return false end
+
+        local list = {}
+        for name, pos in pairs(points) do
+            local d = (P.Position - pos).Magnitude
+            if d <= 3000 then list[#list + 1] = { name = name, pos = pos, d = d } end
+        end
+        if #list == 0 then return false end
+        if not SF.PortalReady() then return false end
+        table.sort(list, function(a, b) return a.d < b.d end)
+
+        SF.portalBusy = true
+        local used = false
+        pcall(function()
+            for _, it in ipairs(list) do
+                getgenv().noclip = true
+                CancelFlightOnly()
+                if SF.PortalUse(it.name) then
+                    local untilT = tick() + 5
+                    while true do
+                        task.wait(0.2)
+                        local r = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+                        if (r and (r.Position - it.pos).Magnitude < 500) or tick() > untilT then break end
+                    end
+                    used = true
+                    return
+                end
+            end
+        end)
+        SF.portalBusy = false
+        return used
+    end
+
+    SFSection:CreateToggle({
+        Name = "Use Portal Teleport", Default = false,
+        Callback = function(on) SF.usePortal = on == true end,
+    })
+
     SFSection:CreateSlider({
         Name     = "Bring Mob Count",
         Min      = 2,
@@ -2777,6 +2973,61 @@ do
     })
     SFSection:CreateLabel({
         Name = "Banana khuyên 350 (mặc định hub là 190). Cao hơn thì nhanh hơn nhưng dễ bị server kéo lại.",
+    })
+
+    -- FastTween (risk) + FastTween Speed (banana: tween an toàn 190, FastTween tối đa 350).
+    -- Bản này đơn giản hơn banana: bật = đặt TweenSpeed theo slider (190-350), tắt = trả về tốc độ trước đó.
+    -- Không có cơ chế tự lùi tốc độ khi bị server kéo lại như banana (FastTweenRollback).
+    SF.fastSpeed = SF.fastSpeed or 190
+    SFSection:CreateToggle({
+        Name = "FastTween (risk)", Default = false,
+        Callback = function(on)
+            SF.fastTween = on == true
+            if SF.fastTween then
+                SF.baseSpeed = getgenv().TweenSpeed or 190
+                getgenv().TweenSpeed = math.max(50, SF.fastSpeed)
+            else
+                getgenv().TweenSpeed = math.max(50, SF.baseSpeed or 190)
+            end
+        end,
+    })
+    SFSection:CreateSlider({
+        Name = "FastTween Speed", Min = 190, Max = 350, Default = 190,
+        Callback = function(v)
+            SF.fastSpeed = v
+            if SF.fastTween then getgenv().TweenSpeed = math.max(50, v) end
+        end,
+    })
+
+    -- =====================================================
+    -- SERVER HOP — banana line 27517-27535 (Select Region to Hop, Time Hop Server)
+    -- Vùng được đọc trong HopToRandomServer ở tab Status (lọc theo info.Region như banana).
+    -- =====================================================
+    local HopSection = SettingFarmTab:CreateSection("Server Hop")
+    SF.region = SF.region or "Any"
+    HopSection:CreateSelectionBox({
+        Name        = "Select Region to Hop",
+        Options     = { "Any", "Singapore", "United States", "Brazil", "Germany", "India", "Netherlands",
+                        "Poland", "South Africa", "Hong Kong", "Indonesia", "Greece", "Qatar" },
+        Default     = "Any",
+        Placeholder = "Chọn vùng server",
+        Height      = 120,
+        Callback    = function(option) if option then SF.region = option end end,
+    })
+    HopSection:CreateSlider({
+        Name = "Time Hop Server", Min = 1, Max = 60, Default = 5,
+        Callback = function(v) SF.hopDelay = math.max(1, math.floor(v)) end,
+    })
+
+    -- =====================================================
+    -- TYRANT FARM — banana line 27548-27556 (Use Cannon to Break Vases, mặc định bật)
+    -- Chỉ lưu cờ SF.useCannon; hub chưa có farm Tyrant nên chưa có chỗ đọc.
+    -- =====================================================
+    local TyrantSection = SettingFarmTab:CreateSection("Tyrant Farm")
+    SF.useCannon = true
+    TyrantSection:CreateToggle({
+        Name = "Use Cannon to Break Vases", Default = true,
+        Callback = function(on) SF.useCannon = on == true end,
     })
 end
 
@@ -8975,6 +9226,2013 @@ do
     end
 end
 
+
+
+-- =====================================================
+-- TAB: GET AND UPGRADE ITEMS — port từ Banana Cat (DevxBananaCat 17328-19360)
+--   Get Items       : Auto Trade Bone, Buy Legendary Sword, Buy Haki Color, Hop Server, Rainbow Haki, Soul Guitar,
+--                     Select Method Hop CDK1, CDK, Yama, Tushita, TTK, Saber, Craft Shark Anchor, Yoru Mini x2
+--   Mastery Weapon  : Auto Farm Mastery 600 Melees / Sword In Inventory (bật Mastery Farm của hub, cần Start Farm)
+--   Upgrade Weapon  : Auto Upgrade Sword / Gun Inventory
+-- Khác bản gốc: SpecialHop/HopServer → đổi server ngẫu nhiên; UsedualFlock → EquipSelectedWeapon; toTarget → BnnToTarget.
+-- Ghi chú chi tiết từng nhóm nằm cuối mỗi khối "-- NOTES". Chưa lưu cài đặt vào file.
+-- =====================================================
+do
+    local VirtualInputManager = game:GetService("VirtualInputManager")
+    local GU
+    -- ---------- Hàm dùng chung của tab Get and Upgrade Items ----------
+    GU = {
+        on = {},          -- cờ bật/tắt từng chức năng (thay Settings["..."] của banana)
+        cdkHop = {},      -- Select Method Hop CDK1: [tên lựa chọn] = true
+        lastErr = {}, loops = {}, lastHop = 0, triedJobs = {}, inv = nil, invAt = 0,
+    }
+
+    function GU.Notify(text)
+        pcall(function() Window:Notify({ Title = "PhongdzHub", Content = text, Duration = 4 }) end)
+    end
+
+    -- Chạy fn mỗi `interval` giây khi GU.on[key] còn bật; token GU.loops[key] chặn tạo trùng vòng lặp
+    function GU.Loop(key, on, interval, fn)
+        GU.on[key] = on == true
+        if not GU.on[key] or GU.loops[key] then return end
+        GU.loops[key] = true
+        task.spawn(function()
+            while GU.on[key] and not Window.Destroyed do
+                local ok, err = pcall(fn)
+                if not ok and GU.lastErr[key] ~= tostring(err) then
+                    GU.lastErr[key] = tostring(err)
+                    warn("[Get Items] " .. key .. ": " .. tostring(err))
+                end
+                task.wait(interval)
+            end
+            GU.loops[key] = nil
+        end)
+    end
+
+    function GU.Hrp()
+        local c = lp.Character
+        return c and c:FindFirstChild("HumanoidRootPart")
+    end
+    function GU.Hum()
+        local c = lp.Character
+        return c and c:FindFirstChildOfClass("Humanoid")
+    end
+    function GU.Alive(m)
+        if not m or not m.Parent then return false end
+        local h = m:FindFirstChildWhichIsA("Humanoid")
+        return h ~= nil and h.Health > 0 and m:FindFirstChild("HumanoidRootPart") ~= nil
+    end
+    function GU.Dist(position)
+        local hrp = GU.Hrp()
+        if not hrp or not position then return math.huge end
+        return (hrp.Position - position).Magnitude
+    end
+    function GU.WeaponCat()
+        return (SelectedWeapon and SelectedWeapon:Get()) or "Melee"
+    end
+    -- Vị trí đứng đánh theo kiểu banana: Blox Fruit (-7,20,0), còn lại (7,20,0)
+    function GU.AttackOffset()
+        return GU.WeaponCat() == "Blox Fruit" and CFrame.new(-7, 20, 0) or CFrame.new(7, 20, 0)
+    end
+    -- equiptool(NameWeapon(tip)) của banana
+    function GU.EquipTip(tip)
+        local tool = NameWeapon(tip)
+        local hum = GU.Hum()
+        if tool and hum and tool.Parent ~= lp.Character then
+            pcall(function() hum:EquipTool(tool) end)
+        end
+        return tool
+    end
+    function GU.EquipByName(name)
+        local hum = GU.Hum()
+        local tool = (lp.Character and lp.Character:FindFirstChild(name)) or lp.Backpack:FindFirstChild(name)
+        if tool and hum and tool.Parent ~= lp.Character then
+            pcall(function() hum:EquipTool(tool) end)
+        end
+        return tool
+    end
+    function GU.PressKey(code, hold)
+        pcall(function() VirtualInputManager:SendKeyEvent(true, code, false, game) end)
+        task.wait(hold or 0)
+        pcall(function() VirtualInputManager:SendKeyEvent(false, code, false, game) end)
+    end
+
+    -- Boss/mob: banana CheckNameBoss (Enemies rồi ReplicatedStorage), DetectMob (gần nhất trong Enemies)
+    function GU.FindBoss(names)
+        local list = type(names) == "table" and names or { names }
+        for _, root in ipairs({ workspace:FindFirstChild("Enemies"), ReplicatedStorage }) do
+            if root then
+                for _, m in ipairs(root:GetChildren()) do
+                    if table.find(list, m.Name) and GU.Alive(m) then return m end
+                end
+            end
+        end
+        return nil
+    end
+    function GU.NearestMob(names)
+        local hrp = GU.Hrp()
+        local enemies = workspace:FindFirstChild("Enemies")
+        if not hrp or not enemies then return nil end
+        local list = type(names) == "table" and names or { names }
+        local best, bestDist = nil, math.huge
+        for _, m in ipairs(enemies:GetChildren()) do
+            if table.find(list, m.Name) and GU.Alive(m) then
+                local d = (m.HumanoidRootPart.Position - hrp.Position).Magnitude
+                if d < bestDist then best, bestDist = m, d end
+            end
+        end
+        return best
+    end
+    -- DetectPartSpawnMob(name, skipIgnored): điểm spawn gần nhất, bỏ qua part có con "Ignored" khi skipIgnored
+    function GU.SpawnFor(name, skipIgnored)
+        local hrp = GU.Hrp()
+        if not hrp then return nil end
+        local best, bestDist = nil, math.huge
+        for _, p in ipairs(GetSpawnParts()) do
+            if p.Parent and not (skipIgnored and p:FindFirstChild("Ignored"))
+                and (CleanMobName(p.Name) == name or CleanMobName(p:GetAttribute("DisplayName")) == name) then
+                local d = (p.Position - hrp.Position).Magnitude
+                if d < bestDist then best, bestDist = p, d end
+            end
+        end
+        return best
+    end
+    -- DeleteIgnoredMobSpawn: xoá cờ Ignored ở mọi điểm spawn
+    function GU.ClearIgnored()
+        for _, p in ipairs(GetSpawnParts()) do
+            local flag = p:FindFirstChild("Ignored")
+            if flag then flag:Destroy() end
+        end
+    end
+    -- DetectNpc: NPC đã load gần nhất, rồi tới NPCManager
+    function GU.FindNpc(name)
+        local hrp = GU.Hrp()
+        if not hrp then return nil end
+        local best, bestDist = nil, math.huge
+        for _, folder in ipairs({ workspace:FindFirstChild("NPCs"), ReplicatedStorage:FindFirstChild("NPCs") }) do
+            if folder then
+                for _, npc in ipairs(folder:GetChildren()) do
+                    if npc.Name == name and npc:FindFirstChild("HumanoidRootPart") then
+                        local d = (hrp.Position - npc.HumanoidRootPart.Position).Magnitude
+                        if d < bestDist then best, bestDist = npc, d end
+                    end
+                end
+            end
+        end
+        if best then return best end
+        local ok, inst = pcall(function()
+            return require(ReplicatedStorage.NPCManager).getNPCsByName(name)[1]._modelState._instance
+        end)
+        return ok and inst or nil
+    end
+
+    -- Đánh một mục tiêu cho tới khi chết / hết điều kiện (mẫu repeat … until lặp lại khắp banana).
+    -- stillOn() trả false thì dừng. bring = true thì gom quái (BringMob).
+    function GU.Kill(mob, stillOn, bring)
+        repeat
+            task.wait()
+            if not GU.Alive(mob) then break end
+            SizePart(mob)
+            if bring then BringMob(mob) end
+            EquipSelectedWeapon()
+            ClickM1(mob)
+            BnnToTarget(mob.HumanoidRootPart.CFrame * GU.AttackOffset())
+        until not GU.Alive(mob) or Window.Destroyed or (stillOn and not stillOn())
+    end
+
+    -- Kho đồ: tên → số lượng. Ưu tiên ItemReplicationService như banana, rồi getInventory, rồi Backpack/Character
+    function GU.Inventory()
+        if GU.inv and tick() - GU.invAt < 1 then return GU.inv end
+        local items = {}
+        pcall(function()
+            local IRS = require(ReplicatedStorage:WaitForChild("ItemReplicationService"))
+            local cfg = require(ReplicatedStorage:WaitForChild("ItemConfig"))
+            local KEYS = IRS.KEYS
+            for _, item in IRS:GetItems(KEYS.QUANTITY) do
+                if item.Value and item.Value > 0 then
+                    local ok, c = pcall(function() return cfg.match(item.ItemId):unwrap() end)
+                    if ok and c and c.Display then
+                        local key = c.Index and c.Index.StorageKey
+                        local nm = c.Display.Category == "Blox Fruit" and (key or c.Display.Name) or (c.Display.Name or key)
+                        if nm then items[nm] = (items[nm] or 0) + item.Value end
+                    end
+                end
+            end
+        end)
+        pcall(function()
+            local inv = CommF:InvokeServer("getInventory")
+            if type(inv) == "table" then
+                for _, it in pairs(inv) do
+                    if type(it) == "table" and it.Name and not items[it.Name] then
+                        items[it.Name] = tonumber(it.Count) or 1
+                    end
+                end
+            end
+        end)
+        for _, container in ipairs({ lp.Backpack, lp.Character }) do
+            if container then
+                for _, c in ipairs(container:GetChildren()) do
+                    if not items[c.Name] then items[c.Name] = 1 end
+                end
+            end
+        end
+        GU.inv, GU.invAt = items, tick()
+        return items
+    end
+    function GU.HasItem(name) return (GU.Inventory()[name] or 0) > 0 end          -- CheckItemInventory
+    function GU.CountItem(name, need) return (GU.Inventory()[name] or 0) >= (need or 1) end -- CheckCountItem(name, n)
+    function GU.ResetInventory() GU.inv = nil end
+
+    -- Đổi server một lần (HopServer / SpecialHop không có dịch vụ nên dùng đổi ngẫu nhiên)
+    function GU.Hop()
+        if tick() - GU.lastHop < 8 then return end
+        GU.lastHop = tick()
+        local browser = ReplicatedStorage:FindFirstChild("__ServerBrowser")
+        if not browser then return end
+        for page = 1, 100 do
+            local ok, list = pcall(browser.InvokeServer, browser, page)
+            if ok and type(list) == "table" then
+                for id in pairs(list) do
+                    if id ~= game.JobId and not GU.triedJobs[id] then
+                        GU.triedJobs[id] = true
+                        pcall(browser.InvokeServer, browser, "teleport", id)
+                        return
+                    end
+                end
+            end
+        end
+    end
+
+
+-- INTERVAL tradeBone: 0.5
+-- INTERVAL legendary: 0.5
+-- INTERVAL hakiColor: 0.5
+-- INTERVAL sharkAnchor: 0.1
+-- INTERVAL yoru: 0.1
+-- (yoruHop không có vòng riêng: chỉ là cờ GU.on.yoruHop đọc bên trong GU.YoruStep)
+
+-- ======================= Dữ liệu =======================
+GU.A_EliteNames = { "Deandre", "Urban", "Diablo" }
+GU.A_LegHaki = { "Winter Sky", "Pure Red", "Snow White" }
+GU.A_chestCount = 0          -- biến `f` của banana (đếm chest đã đi)
+GU.A_chestHopDefault = 20    -- "Value Collect Chest to Hop" mặc định 20; UI có thể gán GU.A_chestHop = số
+GU.A_BoatCastleSpot = CFrame.new(-5500, 314, -2855) -- điểm của hub để tới Boat Castle khi map chưa load
+GU.A_lastNoti = {}
+
+-- ======================= Helper (sao từ banana / khối Stack Farm của hub) =======================
+function GU.A_NotifyOnce(key, text, gap)
+    if tick() - (GU.A_lastNoti[key] or 0) < (gap or 5) then return end
+    GU.A_lastNoti[key] = tick()
+    GU.Notify(text)
+end
+
+-- DetectItemPlr
+function GU.A_HasTool(name)
+    return (lp.Character and lp.Character:FindFirstChild(name)) ~= nil
+        or lp.Backpack:FindFirstChild(name) ~= nil
+end
+
+-- DetectEliteHunter: ReplicatedStorage rồi Workspace.Enemies
+function GU.A_DetectEliteHunter()
+    local roots = { ReplicatedStorage, workspace:FindFirstChild("Enemies") }
+    for _, root in ipairs(roots) do
+        if root then
+            for _, m in ipairs(root:GetChildren()) do
+                if m:IsA("Model") and table.find(GU.A_EliteNames, m.Name) and GU.Alive(m) then return m end
+            end
+        end
+    end
+    return nil
+end
+
+-- GetNearestChest: chest tag gần nhất, bỏ qua IsDisabled và chest có con "Ignored"
+function GU.A_GetNearestChest()
+    local CollectionService = game:GetService("CollectionService")
+    local best, bestDist = nil, math.huge
+    for _, c in ipairs(CollectionService:GetTagged("_ChestTagged")) do
+        if c:IsA("BasePart") and not c:GetAttribute("IsDisabled") and not c:FindFirstChild("Ignored") then
+            local d = lp:DistanceFromCharacter(c.Position)
+            if d < bestDist then best, bestDist = c, d end
+        end
+    end
+    return best
+end
+
+function GU.A_PiratesSpawns()
+    local origin = workspace:FindFirstChild("_WorldOrigin")
+    local ps = origin and origin:FindFirstChild("PlayerSpawns")
+    return ps and ps:FindFirstChild("Pirates")
+end
+
+-- PathFindChest: model spawn Pirates có "Part" và chưa bị đánh dấu Ignored
+function GU.A_PathFindChest()
+    local pirates = GU.A_PiratesSpawns()
+    if not pirates then return nil end
+    for _, m in ipairs(pirates:GetChildren()) do
+        if m:IsA("Model") and m:FindFirstChild("Part") and not m:FindFirstChild("Ignored") then return m end
+    end
+    return nil
+end
+
+function GU.A_MarkIgnored(inst)
+    if inst and inst.Parent and not inst:FindFirstChild("Ignored") then
+        local v = Instance.new("IntValue")
+        v.Name = "Ignored"
+        v.Parent = inst
+    end
+end
+
+function GU.A_ClearPiratesIgnored()
+    local pirates = GU.A_PiratesSpawns()
+    if not pirates then return end
+    for _, m in ipairs(pirates:GetChildren()) do
+        local flag = m:FindFirstChild("Ignored")
+        if flag then flag:Destroy() end
+    end
+end
+
+-- IsMisisngLegHaki: chuỗi tên haki huyền thoại chưa mở khoá (nil nếu đủ)
+function GU.A_MissingLegHaki()
+    local missing
+    local ok, colors = pcall(function() return CommF:InvokeServer("getColors") end)
+    if not ok or type(colors) ~= "table" then return nil end
+    for _, c in pairs(colors) do
+        if table.find(GU.A_LegHaki, c.HiddenName) and not c.Unlocked then
+            missing = missing and (missing .. ", " .. c.HiddenName) or c.HiddenName
+        end
+    end
+    return missing
+end
+
+-- DetectButtons: nút chưa sáng "Lime green" của Boat Castle
+function GU.A_DetectButtons()
+    local castle = workspace:FindFirstChild("Map") and workspace.Map:FindFirstChild("Boat Castle")
+    local circle = castle and castle:FindFirstChild("Summoner") and castle.Summoner:FindFirstChild("Circle")
+    if not circle then return nil end
+    for _, p in ipairs(circle:GetChildren()) do
+        if p:IsA("Part") and p:FindFirstChild("Part") and p.Part.BrickColor.Name ~= "Lime green" then return p end
+    end
+    return nil
+end
+
+-- TouchPadHaki
+function GU.A_TouchPadHaki()
+    local pad = GU.A_DetectButtons()
+    if not pad then return end
+    local color = pad.BrickColor.Name
+    local skin = (color == "Hot pink" and "Winter Sky") or (color == "Really red" and "Pure Red")
+        or (color == "Oyster" and "Snow White")
+    if not skin then return end
+    pcall(function()
+        ReplicatedStorage.Modules.Net:FindFirstChild("RF/FruitCustomizerRF"):InvokeServer(
+            { StorageName = skin, Type = "AuraSkin", Context = "Equip" })
+    end)
+    -- banana: Winter Sky chỉ equip; Pure Red / Snow White thêm activateColor
+    if skin ~= "Winter Sky" then
+        pcall(function() CommF:InvokeServer("activateColor", skin) end)
+    end
+    BnnToTarget(pad.CFrame)
+    task.wait(2)
+end
+
+function GU.A_Craft(recipe)
+    pcall(function()
+        ReplicatedStorage.Modules.Net:FindFirstChild("RF/Craft"):InvokeServer("Craft", recipe, 1, {})
+    end)
+end
+
+-- CheckSwordLegendary: banana gọi hàm này nhưng KHÔNG có định nghĩa trong file (xem NOTES).
+-- Gần nhất có thể: trả về true nếu còn kiếm huyền thoại chưa có (để tiếp tục hop), false nếu đủ.
+GU.A_LegendarySwords = { "Shisui", "Wando", "Saddi" }
+function GU.A_CheckSwordLegendary()
+    GU.ResetInventory()
+    for _, name in ipairs(GU.A_LegendarySwords) do
+        if not GU.HasItem(name) then return true end
+    end
+    return false
+end
+
+-- ======================= Các bước =======================
+
+-- Auto Trade Bone
+function GU.TradeBoneStep()
+    CommF:InvokeServer("Bones", "Buy", 1, 1)
+end
+
+-- Auto Buy Legendary Sword (+ Hop Server [Haki color or Legendary Sword])
+function GU.LegendaryStep()
+    CommF:InvokeServer("LegendarySwordDealer", "2")
+    if GU.on.hopSwordHaki then
+        if GU.A_CheckSwordLegendary() then
+            GU.Hop() -- banana: SpecialHop(b) qua dịch vụ có Key
+        else
+            GU.A_NotifyOnce("fullsword", "Full Sword Legendary", 5)
+        end
+    end
+end
+
+-- Auto Buy Haki Color
+function GU.HakiColorStep()
+    CommF:InvokeServer("ColorsDealer", "2")
+    if GU.on.hopSwordHaki then
+        GU.Hop()
+    end
+end
+
+-- Auto Craft Item Shark Anchor
+function GU.SharkAnchorStep()
+    if GU.HasItem("Shark Anchor") then
+        GU.A_NotifyOnce("sharkdone", "Done Shark Anchor", 5)
+        task.wait(5)
+        return
+    end
+    if GU.HasItem("Monster Magnet") then return end
+    if not GU.HasItem("Shark Tooth Necklace") and GU.CountItem("Mutant Tooth", 1) and GU.CountItem("Shark Tooth", 5) then
+        GU.A_Craft("ToothNecklace")
+    elseif not GU.HasItem("Terror Jaw") and GU.CountItem("Mutant Tooth", 2) and GU.CountItem("Shark Tooth", 5)
+        and GU.CountItem("Terror Eyes", 1) and GU.CountItem("Fool's Gold", 10) then
+        GU.A_Craft("TerrorJaw")
+    elseif GU.HasItem("Shark Tooth Necklace") and GU.HasItem("Terror Jaw") and GU.CountItem("Terror Eyes", 2)
+        and GU.CountItem("Shark Tooth", 10) and GU.CountItem("Electric Wing", 10) and GU.CountItem("Fool's Gold", 20) then
+        GU.A_Craft("SharkAnchor")
+    end
+end
+
+-- Auto Yoru Mini (+ Auto Yoru Mini (Hop Server) qua GU.on.yoruHop)
+function GU.YoruStep()
+    local stillOn = function() return GU.on.yoru end
+    GU.ResetInventory()
+    if GU.HasItem("Dark Dagger") then
+        GU.A_NotifyOnce("yoruhave", "u haved Yoru Mini", 5)
+        return
+    end
+
+    -- 1) rip_indra đã xuất hiện: đánh
+    local indra = GU.FindBoss("rip_indra True Form")
+    if indra then
+        GU.Kill(indra, stillOn, false)
+        return
+    end
+
+    -- 2) chưa có God's Chalice
+    if not GU.A_HasTool("God's Chalice") then
+        local elite = GU.A_DetectEliteHunter()
+        if elite then
+            local questText, questVisible = "", false
+            pcall(function()
+                local q = lp.PlayerGui.Main.Quest
+                questText, questVisible = q.Container.QuestTitle.Title.Text, q.Visible
+            end)
+            if not string.find(questText, elite.Name, 1, true) or not questVisible then
+                CommF:InvokeServer("AbandonQuest")
+                CommF:InvokeServer("EliteHunter")
+            else
+                GU.Kill(elite, stillOn, false)
+            end
+            return
+        end
+
+        -- không có Elite: đi nhặt chest
+        local limit = GU.A_chestHop or GU.A_chestHopDefault
+        if GU.A_chestCount and GU.A_chestCount >= limit and GU.on.yoruHop then
+            GU.Hop()
+            return
+        end
+        local chest = GU.A_GetNearestChest()
+        if chest then
+            GU.A_chestCount = (GU.A_chestCount or 0) + 1
+            local nearSince
+            repeat
+                task.wait()
+                if not GU.Alive(lp.Character) then break end
+                if GU.Dist(chest.Position) <= 5 then
+                    if not nearSince then
+                        nearSince = tick()
+                    elseif tick() - nearSince >= 5 then
+                        GU.A_MarkIgnored(chest)
+                        task.wait(0.5)
+                    end
+                    GU.PressKey(Enum.KeyCode.Space, 0)
+                    CancelFlightOnly() -- banana: TweenManager.CancelCurrent()
+                end
+                BnnToTarget(chest.CFrame, true)
+            until not chest.Parent or not GU.on.yoru or Window.Destroyed
+                or chest:GetAttribute("IsDisabled") or chest:FindFirstChild("Ignored")
+                or not chest:FindFirstChild("TouchInterest")
+        else
+            local m = GU.A_PathFindChest()
+            if m then
+                BnnToTarget(m.Part.CFrame)
+                local hrp = GU.Hrp()
+                if (hrp and (m.Part.Position - hrp.Position).Magnitude <= 100) or GU.A_GetNearestChest() then
+                    GU.A_MarkIgnored(m)
+                end
+            else
+                GU.A_ClearPiratesIgnored()
+            end
+        end
+        return
+    end
+
+    -- 3) đã có God's Chalice: bấm 3 nút haki rồi triệu hồi
+    GU.A_chestCount = GU.A_chestHop or GU.A_chestHopDefault
+    local buttons = GU.A_DetectButtons()
+    if not GU.A_MissingLegHaki() and buttons then
+        GU.A_TouchPadHaki()
+    elseif not buttons then
+        GU.EquipByName("God's Chalice")
+        local det
+        pcall(function() det = workspace.Map["Boat Castle"].Summoner.Detection end)
+        BnnToTarget(det and det.CFrame or GU.A_BoatCastleSpot)
+    end
+end
+
+-- NOTES:
+-- * Cờ hop dùng chung: Legendary và Haki Color đều đọc GU.on.hopSwordHaki (banana cũng dùng một cờ "Hop Server [ Haki color or Legendary Sword]").
+-- * CheckSwordLegendary KHÔNG được định nghĩa ở bất kỳ đâu trong banana (chỉ có lời gọi ở dòng 21701). Tôi viết GU.A_CheckSwordLegendary
+--   dự đoán: true nếu thiếu một trong Shisui/Wando/Saddi (danh sách này là suy đoán, chưa kiểm chứng) -> hop; đủ thì thông báo "Full Sword Legendary". Cần xác nhận tên kiếm.
+-- * SpecialHop(b) (dịch vụ có Key + HttpGet) và HopServer() thay bằng GU.Hop() (đổi server ngẫu nhiên, chống lặp job).
+-- * Banana gộp Bone/Legendary/Haki trong một vòng 0.5s; ở đây tách thành 3 hàm, mỗi cái interval 0.5.
+-- * Yoru: UsedualFlock+toTarget+ClickM1 gom vào GU.Kill (SizePart, EquipSelectedWeapon, ClickM1, bay tới; không BringMob). Thứ tự equip/bay hơi khác.
+-- * Chest: Instance "Ignored" (IntValue) giữ nguyên như banana; TweenManager.CancelCurrent -> CancelFlightOnly(). Biến đếm `f` = GU.A_chestCount,
+--   ngưỡng hop = GU.A_chestHop (UI gán) hoặc 20.
+-- * Khi Boat Castle chưa load, banana sẽ lỗi; ở đây bay tới GU.A_BoatCastleSpot (-5500,314,-2855) lấy từ hub (Stack Farm).
+-- * Thông báo "Done Shark Anchor"/"u haved Yoru Mini" được giới hạn 5s/lần (banana spam mỗi vòng). Hàm kiểm kho gọi ResetInventory mỗi bước ở Yoru để tránh cache cũ.
+-- * Chưa port: không có phần nào bỏ sót trong phạm vi nhóm A, trừ CheckSwordLegendary nêu trên.
+
+-- INTERVAL cdk: 0.1
+-- INTERVAL yama: 0.1
+-- INTERVAL tushita: 0.03
+-- INTERVAL ttk: 0.1
+-- INTERVAL saber: 0.1
+-- (nhóm B: Auto CDK / Yama / Tushita / TTK / Saber, port từ banana 17787-18818)
+
+-- ===== Dữ liệu dùng chung =====
+-- `e` của banana (upvalue dòng 6941): 4 mob Haunted Castle; `N`: danh sách điểm spawn đã ghé
+GU.B_MOBS = { "Reborn Skeleton", "Demonic Soul", "Living Zombie", "Posessed Mummy" }
+GU.B_VISITED = {}
+
+GU.B_CF = {
+    CupStart  = CFrame.new(1112.46521, 4.92147732, 4364.55469, -0.743286014, -4.82822775E-11, -0.668973804, 4.62103383E-10, 1, -5.85609283E-10, 0.668973804, -7.444102E-10, -0.743286014),
+    CupTouch  = CFrame.new(1113.66992, 7.5484705, 4365.27832, -0.78613919, -2.19578524E-8, -0.618049502, 1.02977182E-9, 1, -3.68374984E-8, 0.618049502, -2.95958493E-8, -0.78613919),
+    CupFill   = CFrame.new(1395.77307, 37.4733238, -1324.34631, -0.999978602, -6.53588605E-9, 0.00654155109, -6.57083277E-9, 1, -5.32077493E-9, -0.00654155109, -5.3636442E-9, -0.999978602),
+    Relic     = CFrame.new(-1404.07996, 29.8520069, 5.26677656, 0.888123989, -4.0340602E-9, 0.459603906, 7.5884703E-9, 1, -5.8864642E-9, -0.459603906, 8.71560069E-9, 0.888123989),
+    TorchA    = CFrame.new(1115.23499, 4.92147732, 4349.36963, -0.670654476, -2.18307523E-8, 0.74176991, -9.06980624E-9, 1, 2.1230365E-8, -0.74176991, 7.51052998E-9, -0.670654476),
+    TorchB    = CFrame.new(1114.59863, 4.92147732, 4350.64258, -0.508235395, 1.00975717E-9, 0.861218214, 7.77848985E-9, 1, 3.41788708E-9, -0.861218214, 8.43606784E-9, -0.508235395),
+}
+
+-- ===== Helper nhóm B =====
+-- B() của banana: danh sách item kèm Mastery (ItemReplicationService + ItemConfig)
+function GU.B_Items()
+    local out = {}
+    pcall(function()
+        local IRS = require(ReplicatedStorage:WaitForChild("ItemReplicationService"))
+        local cfg = require(ReplicatedStorage:WaitForChild("ItemConfig"))
+        local KEYS = IRS.KEYS
+        for _, item in IRS:GetItems(KEYS.QUANTITY) do
+            if item.Value and item.Value > 0 then
+                local ok, c = pcall(function() return cfg.match(item.ItemId):unwrap() end)
+                if ok and c and c.Display then
+                    local cat, key = c.Display.Category, c.Index and c.Index.StorageKey
+                    local nm
+                    if cat == "Blox Fruit" then
+                        nm = key or c.Display.Name or ("ItemId_" .. item.ItemId)
+                    else
+                        nm = c.Display.Name or key or ("ItemId_" .. item.ItemId)
+                    end
+                    local mastery = IRS:ReadItem(KEYS.MASTERY, item.ItemId, item.NetworkedUID) or 0
+                    table.insert(out, { Name = nm, Type = cat, Count = item.Value, Mastery = mastery, ItemId = item.ItemId, UID = item.NetworkedUID })
+                end
+            end
+        end
+    end)
+    return out
+end
+
+-- CheckMasterSword(name, need)
+function GU.B_SwordMastery(name, need)
+    for _, it in ipairs(GU.B_Items()) do
+        if it.Type == "Sword" and it.Name == name and it.Mastery >= need then return true end
+    end
+    return false
+end
+
+-- DetectItemPlr
+function GU.B_HasTool(name)
+    local c = lp.Character
+    return (c and c:FindFirstChild(name) ~= nil) or lp.Backpack:FindFirstChild(name) ~= nil
+end
+
+-- Đánh một mục tiêu: tip = ToolTip cần cầm (nil thì dùng vũ khí đã chọn), offset = CFrame đứng đánh
+function GU.B_Kill(mob, stillOn, bring, tip, offset)
+    repeat
+        task.wait()
+        if not GU.Alive(mob) then break end
+        SizePart(mob)
+        if bring then BringMob(mob) end
+        if tip then GU.EquipTip(tip) else EquipSelectedWeapon() end
+        ClickM1(mob)
+        BnnToTarget(mob.HumanoidRootPart.CFrame * (offset or GU.AttackOffset()))
+    until not GU.Alive(mob) or Window.Destroyed or (stillOn and not stillOn())
+end
+
+-- Vị trí một Location trong _WorldOrigin.Locations (nil nếu chưa load)
+function GU.B_LocPos(name)
+    local wo = workspace:FindFirstChild("_WorldOrigin")
+    local locs = wo and wo:FindFirstChild("Locations")
+    local loc = locs and locs:FindFirstChild(name)
+    return loc and loc.Position or nil
+end
+
+-- DetectMobCDK / DetectMobHell: mob còn sống trong bán kính 300 quanh nhân vật
+function GU.B_NearMob300()
+    local enemies = workspace:FindFirstChild("Enemies")
+    if not enemies then return nil end
+    for _, m in ipairs(enemies:GetChildren()) do
+        local h = m:IsA("Model") and m:FindFirstChild("Humanoid")
+        local r = m:FindFirstChild("HumanoidRootPart")
+        if h and r and h.Health > 0 and GU.Dist(r.Position) < 300 then return m end
+    end
+    return nil
+end
+
+-- TourchGood5 / TourchEvil5: số đuốc còn ProximityPrompt.Enabled
+function GU.B_TorchIndex(dimName)
+    local dim = workspace.Map:FindFirstChild(dimName)
+    if not dim then return nil end
+    for i = 1, 3 do
+        local t = dim:FindFirstChild("Torch" .. i)
+        local pp = t and t:FindFirstChild("ProximityPrompt")
+        if pp and pp.Enabled then return tostring(i) end
+    end
+    return nil
+end
+
+-- GetPirateRaid(f): quái raid Boat Castle (f = true thì tìm trong ReplicatedStorage)
+function GU.B_PirateRaid(inRS)
+    local root = inRS and ReplicatedStorage or workspace.Enemies
+    for _, v in ipairs(root:GetChildren()) do
+        if v:IsA("Model") and v.Name ~= "Oni2" and not string.find(v.Name, "Boss") and not string.find(v.Name, "Friend")
+            and not string.find(v.Name, "Wraith") and v.Name ~= "rip_indra True Form" and GU.Alive(v)
+            and (v.HumanoidRootPart.Position - Vector3.new(-5543, 313, -2964)).Magnitude < 1000 then
+            return v
+        end
+    end
+    return nil
+end
+
+-- Phần farm 4 mob Haunted Castle dùng chung cho CDK Evil5 và TTK (cờ key = "cdk" / "ttk")
+function GU.B_FarmHaunted(key)
+    local stillOn = function() return GU.on[key] end
+    local mob = GU.NearestMob(GU.B_MOBS)
+    if mob then
+        GU.B_Kill(mob, stillOn, true, "Sword")
+        return
+    end
+    if #GU.B_VISITED >= #GU.B_MOBS then
+        GU.B_VISITED = {}
+        return
+    end
+    local name
+    for _, n in ipairs(GU.B_MOBS) do
+        if not table.find(GU.B_VISITED, n) then name = n break end
+    end
+    local part = name and GU.SpawnFor(name)
+    if name then table.insert(GU.B_VISITED, name) end
+    if part then
+        repeat
+            task.wait()
+            BnnToTarget(part.CFrame * CFrame.new(0, 60, 0))
+        until GU.Dist(part.Position) <= 100 or GU.NearestMob(GU.B_MOBS) or not stillOn() or Window.Destroyed
+        task.wait(1)
+    end
+end
+
+-- ===== CDK =====
+function GU.B_QuestGood3()
+    local list = {}
+    for _, folder in ipairs({ workspace:FindFirstChild("NPCs"), ReplicatedStorage:FindFirstChild("NPCs") }) do
+        if folder then
+            for _, n in ipairs(folder:GetChildren()) do table.insert(list, n) end
+        end
+    end
+    for _, npc in ipairs(list) do
+        if npc.Name:match("Luxury Boat Dealer") and npc:FindFirstChild("HumanoidRootPart") then
+            local hrp = GU.Hrp()
+            if hrp then hrp.CFrame = npc.HumanoidRootPart.CFrame end
+            CommF:InvokeServer("CDKQuest", "BoatQuest", npc)
+        end
+    end
+end
+
+function GU.B_QuestGood4()
+    local stillOn = function() return GU.on.cdk end
+    if GU.Dist(Vector3.new(-5543.5327148438, 313.80062866211, -2964.2585449219)) > 1000 then
+        BnnToTarget(CFrame.new(-5543.5327148438, 313.80062866211, -2964.2585449219))
+        return
+    end
+    local g = GU.B_PirateRaid() or GU.B_PirateRaid(true)
+    if g then
+        -- banana: until not IsMobAlive(g) (không có cờ tắt); ở đây thêm thoát khi tắt cờ
+        GU.B_Kill(g, stillOn, false, "Sword")
+    else
+        if GU.cdkHop["Hop Raid Castle [ Delay 20s Hop Because check Raids Castle ]"] then
+            GU.Notify("Waiting 20s for check raid castle if dont have will Server")
+            local t0 = tick()
+            repeat
+                task.wait()
+            until GU.B_PirateRaid() or GU.B_PirateRaid(true) or tick() - t0 >= 20 or not GU.on.cdk or Window.Destroyed
+            if GU.on.cdk and not (GU.B_PirateRaid() or GU.B_PirateRaid(true)) then
+                GU.Hop() -- SpecialHop("Raid Castle")
+            end
+        else
+            GU.Notify("Waint Raid Castle")
+        end
+        task.wait(5)
+    end
+end
+
+-- Giai đoạn trong Heavenly/Hell Dimension: đánh quái, hết quái thì bấm đuốc
+function GU.B_DimensionTorches(dimName, exitColor)
+    local dim = workspace.Map:FindFirstChild(dimName)
+    if not dim then return end
+    local hrp = GU.Hrp()
+    if dim.Exit.BrickColor == BrickColor.new(exitColor) then
+        if hrp then hrp.CFrame = dim.Exit.CFrame end
+        BnnToTarget(dim.Exit.CFrame)
+        return
+    end
+    if GU.B_NearMob300() then
+        repeat
+            task.wait()
+            local m = GU.B_NearMob300()
+            if m then
+                SizePart(m)
+                BnnToTarget(m.HumanoidRootPart.CFrame * CFrame.new(7, 20, 0))
+                GU.EquipTip("Sword")
+                ClickM1(m)
+            end
+        until not GU.B_NearMob300() or not GU.on.cdk or Window.Destroyed
+    else
+        local idx = GU.B_TorchIndex(dimName)
+        if idx then
+            local torch = dim["Torch" .. idx]
+            repeat
+                task.wait()
+                local h = GU.Hrp()
+                if h and (h.Position - torch.Position).Magnitude > 5 then
+                    BnnToTarget(torch.CFrame)
+                else
+                    pcall(fireproximityprompt, torch.ProximityPrompt, 0)
+                    pcall(fireproximityprompt, torch.ProximityPrompt, 1)
+                end
+            until GU.B_NearMob300() or not GU.on.cdk or Window.Destroyed
+            local h2 = GU.Hrp()
+            if h2 then h2.CFrame = h2.CFrame * CFrame.new(0, 50, 0) end
+        end
+    end
+end
+
+function GU.B_QuestGood5()
+    local stillOn = function() return GU.on.cdk end
+    local heaven = GU.B_LocPos("Heavenly Dimension")
+    if heaven and GU.Dist(heaven) < 1000 then
+        GU.B_DimensionTorches("HeavenlyDimension", "Cloudy grey")
+        return
+    end
+    local queen = GU.FindBoss("Cake Queen")
+    if queen then
+        GU.B_Kill(queen, stillOn, false, "Sword")
+        CancelFlight()
+    else
+        if GU.cdkHop["Find Cake Queen"] then
+            GU.Notify("Hop Server Find Cake Queen")
+            GU.Hop()
+        else
+            GU.Notify("Wating Cake Queen")
+        end
+        task.wait(5)
+    end
+end
+
+function GU.B_QuestEvil3()
+    local target
+    local enemies = workspace:FindFirstChild("Enemies")
+    if enemies then
+        for _, m in ipairs(enemies:GetChildren()) do
+            if m:IsA("Model") and m.Name == "Marine Commodore" and m:FindFirstChild("HumanoidRootPart")
+                and m:FindFirstChild("Humanoid") and m.Humanoid.Health > 0 then
+                target = m
+            end
+        end
+    end
+    if not target then
+        local part = GU.SpawnFor("Marine Commodore")
+        if part then BnnToTarget(part.CFrame * CFrame.new(0, 60, 0)) end
+    else
+        repeat
+            task.wait()
+            if target.Parent and target:FindFirstChild("HumanoidRootPart") then
+                BnnToTarget(target.HumanoidRootPart.CFrame * CFrame.new(0, 0, 3))
+            end
+            local hum = GU.Hum()
+        until (hum and hum.Health <= 0) or not GU.on.cdk or Window.Destroyed
+    end
+end
+
+function GU.B_QuestEvil4()
+    local stillOn = function() return GU.on.cdk end
+    local name
+    local qh = lp:FindFirstChild("QuestHaze")
+    if qh then
+        for _, v in ipairs(qh:GetChildren()) do
+            if v.Value > 0 then name = v.Name break end
+        end
+    end
+    if not name then return end
+    local mob = GU.NearestMob(name)
+    if mob then
+        GU.B_Kill(mob, stillOn, true, "Sword")
+    else
+        local part = GU.SpawnFor(name)
+        if part then BnnToTarget(part.CFrame * CFrame.new(0, 15, 0)) end
+    end
+end
+
+function GU.B_QuestEvil5()
+    local stillOn = function() return GU.on.cdk end
+    local hell = GU.B_LocPos("Hell Dimension")
+    if not hell or GU.Dist(hell) > 1000 then
+        local reaper = GU.FindBoss("Soul Reaper")
+        if not reaper then
+            if not GU.B_HasTool("Hallow Essence") then
+                GU.B_FarmHaunted("cdk")
+            else
+                local map = workspace.Map:FindFirstChild("Haunted Castle")
+                local det = map and map:FindFirstChild("Summoner") and map.Summoner:FindFirstChild("Detection")
+                if not det then return end
+                if GU.Dist(det.Position) > 8 then
+                    BnnToTarget(det.CFrame)
+                else
+                    GU.EquipByName("Hallow Essence")
+                end
+            end
+        else
+            repeat
+                task.wait()
+                if reaper.Parent and reaper:FindFirstChild("HumanoidRootPart") then
+                    BnnToTarget(reaper.HumanoidRootPart.CFrame * CFrame.new(0, 0, 3))
+                end
+                local hum = GU.Hum()
+                local hp = GU.B_LocPos("Hell Dimension")
+            until (hum and hum.Health <= 0) or (hp and GU.Dist(hp) < 1000)
+                or not reaper.Parent or not stillOn() or Window.Destroyed
+            CancelFlight()
+            local t0 = tick()
+            repeat
+                task.wait()
+                local hp = GU.B_LocPos("Hell Dimension")
+            until tick() - t0 >= 5 or (hp and GU.Dist(hp) < 1000) or not stillOn() or Window.Destroyed
+        end
+    else
+        GU.B_DimensionTorches("HellDimension", "Olivine")
+    end
+end
+
+function GU.CdkStep()
+    local stillOn = function() return GU.on.cdk end
+    if not GU.HasItem("Tushita") or not GU.HasItem("Yama") then
+        GU.Notify("Get Tushita and Yama")
+        task.wait(5)
+        return
+    end
+    if not GU.B_SwordMastery("Yama", 350) or not GU.B_SwordMastery("Tushita", 350) then
+        GU.Notify("Mastery >= 350")
+        task.wait(5)
+        return
+    end
+    local c = lp.Character
+    if not c:FindFirstChild("Tushita") and not lp.Backpack:FindFirstChild("Tushita")
+        and not c:FindFirstChild("Yama") and not lp.Backpack:FindFirstChild("Yama") then
+        CommF:InvokeServer("LoadItem", "Tushita")
+        return
+    end
+    local prog = CommF:InvokeServer("CDKQuest", "Progress", "Good")
+    local good, evil = prog.Good, prog.Evil
+    local pedestal
+    if good == 4 and evil == 3 then pedestal = "Pedestal2"
+    elseif good == 3 and evil == 4 then pedestal = "Pedestal1" end
+    local cursed = workspace.Map.Turtle.Cursed
+    if pedestal then
+        if GU.Dist(cursed[pedestal].Position) < 10 then
+            fireproximityprompt(cursed[pedestal].ProximityPrompt)
+        else
+            BnnToTarget(cursed[pedestal].CFrame)
+        end
+    end
+    local dlg = lp.PlayerGui:FindFirstChild("Main") and lp.PlayerGui.Main:FindFirstChild("Dialogue")
+    if dlg and dlg.Visible then
+        local vu = game:GetService("VirtualUser")
+        vu:Button1Down(Vector2.new(0, 0))
+        vu:Button1Down(Vector2.new(0, 0))
+    end
+    if good == 4 and evil == 4 then
+        local p3 = cursed.Pedestal3
+        if GU.Dist(p3.Position) > 10 then
+            BnnToTarget(p3.CFrame)
+        elseif cursed.PlacedGem.Transparency == 0 then
+            if not workspace.Enemies:FindFirstChild("Cursed Skeleton Boss") then
+                BnnToTarget(CFrame.new(-12341.66796875, 603.3455810546875, -6550.6064453125))
+            else
+                for _, m in ipairs(workspace.Enemies:GetChildren()) do
+                    if m:IsA("Model") and m.Name == "Cursed Skeleton Boss" and GU.Alive(m) then
+                        GU.B_Kill(m, stillOn, false, "Sword")
+                    end
+                end
+            end
+        else
+            fireproximityprompt(p3.ProximityPrompt)
+        end
+    end
+    if good ~= 4 and good ~= -2 then
+        CommF:InvokeServer("CDKQuest", "StartTrial", "Good")
+        if good == -3 then GU.B_QuestGood3()
+        elseif good == -4 then GU.B_QuestGood4()
+        elseif good == -5 then GU.B_QuestGood5() end
+    else
+        CommF:InvokeServer("CDKQuest", "StartTrial", "Evil")
+        if evil == -3 then
+            GU.B_QuestEvil3()
+        elseif evil == -4 then
+            GU.B_QuestEvil4()
+        elseif evil == -5 then
+            task.spawn(function() CommF:InvokeServer("Bones", "Buy", 1, 1) end)
+            GU.B_QuestEvil5()
+        end
+    end
+end
+
+-- ===== Yama =====
+function GU.YamaStep()
+    local stillOn = function() return GU.on.yama end
+    if CommF:InvokeServer("EliteHunter", "Progress") < 30 then
+        local elite = GU.FindBoss({ "Deandre", "Urban", "Diablo" })
+        if not elite then
+            -- banana lỗi nil ở đây (pcall nuốt) nên không bao giờ nhận quest; gọi nhận quest để Elite xuất hiện
+            if not (lp.PlayerGui.Main.Quest.Visible) then CommF:InvokeServer("EliteHunter") end
+            task.wait(1)
+            return
+        end
+        local q = lp.PlayerGui.Main.Quest
+        if not string.find(q.Container.QuestTitle.Title.Text, elite.Name) or not q.Visible then
+            CommF:InvokeServer("AbandonQuest")
+            CommF:InvokeServer("EliteHunter")
+        else
+            GU.B_Kill(elite, stillOn, false, nil)
+        end
+    else
+        local map = workspace.Map
+        local wf = map:FindFirstChild("Waterfall")
+        local katana = wf and wf:FindFirstChild("SealedKatana")
+        if not katana then
+            BnnToTarget(CFrame.new(5251.900390625, 17.18115234375, 453.6025390625))
+            return
+        end
+        if GU.Dist(katana.WorldPivot.Position) > 50 then
+            BnnToTarget(katana.WorldPivot)
+        elseif workspace.Enemies:FindFirstChild("Ghost") then
+            local g = GU.NearestMob("Ghost")
+            if g then GU.B_Kill(g, stillOn, true, nil) end
+        else
+            fireclickdetector(katana.Hitbox.ClickDetector)
+        end
+    end
+end
+
+-- ===== Tushita =====
+-- checkTorch(): trả MeshPart đuốc tắt đầu tiên của Turtle.QuestTorches
+function GU.B_CheckTorch()
+    local torches = workspace.Map.Turtle.QuestTorches
+    local idx
+    for i = 1, 5 do
+        local t = torches:FindFirstChild("Torch" .. i)
+        if t and not t.Particles.Main.Enabled then idx = tostring(i) break end
+    end
+    if not idx then return nil end
+    for _, s in ipairs(torches:GetChildren()) do
+        if s:IsA("MeshPart") and string.find(s.Name, idx) and not s.Particles.Main.Enabled then return s end
+    end
+    return nil
+end
+
+function GU.B_GetHitBoxTouch()
+    local wf = workspace.Map:FindFirstChild("Waterfall")
+    local hb = wf and wf:FindFirstChild("IslandModel") and wf.IslandModel:FindFirstChild("Hitbox", true)
+    if hb then return hb end
+    local ok, nils = pcall(getnilinstances)
+    if ok and nils then
+        for _, i in ipairs(nils) do
+            if i.Name == "Hitbox" and i:IsA("BasePart")
+                and (i.Position - Vector3.new(5713.53759765625, 38.38311767578125, 255.2017059326172)).Magnitude == 0 then
+                return i
+            end
+        end
+    end
+    return nil
+end
+
+function GU.TushitaStep()
+    local stillOn = function() return GU.on.tushita end
+    if CommF:InvokeServer("TushitaProgress").OpenedDoor then
+        local boss = GU.FindBoss("Longma")
+        if boss then GU.B_Kill(boss, stillOn, false, nil) end
+    else
+        local hb = GU.B_GetHitBoxTouch()
+        if not hb then
+            BnnToTarget(CFrame.new(5677.541015625, 28.533447265625, 357.9483642578125))
+            return
+        end
+        if hb:FindFirstChild("TouchInterest") then
+            if not GU.B_HasTool("Holy Torch") then
+                BnnToTarget(hb.CFrame)
+            else
+                GU.EquipByName("Holy Torch")
+                if GU.B_CheckTorch() then
+                    for i = 1, 5 do CommF:InvokeServer("TushitaProgress", "Torch", i) end
+                    task.wait(2)
+                end
+            end
+        else
+            GU.Notify("Rip Indra Dont Spawn")
+            task.wait(5)
+        end
+    end
+end
+
+-- ===== TTK =====
+function GU.TtkStep()
+    if not GU.B_SwordMastery("Oroshi", 300) then
+        if not GU.B_HasTool("Oroshi") then CommF:InvokeServer("LoadItem", "Oroshi") end
+    elseif not GU.B_SwordMastery("Saishi", 300) then
+        if not GU.B_HasTool("Saishi") then CommF:InvokeServer("LoadItem", "Saishi") end
+    elseif not GU.B_SwordMastery("Shizu", 300) then
+        if not GU.B_HasTool("Shizu") then CommF:InvokeServer("LoadItem", "Shizu") end
+    elseif not GU.B_HasTool("True Triple Katana") then
+        CommF:InvokeServer("MysteriousMan", "2")
+        CommF:InvokeServer("LoadItem", "True Triple Katana")
+    end
+    GU.B_FarmHaunted("ttk")
+end
+
+-- ===== Saber =====
+function GU.B_DoorCup()
+    for _, p in ipairs(workspace.Map.Desert.Burn:GetChildren()) do
+        if p:IsA("Part") and not p.CanCollide then return true end
+    end
+    return false
+end
+function GU.B_DoorSaber()
+    for _, p in ipairs(workspace.Map.Jungle.Final:GetChildren()) do
+        if p:IsA("Part") and not p.CanCollide then return true end
+    end
+    return false
+end
+function GU.B_DoorTorch()
+    for _, m in ipairs(workspace.Map.Jungle.QuestPlates:GetChildren()) do
+        if m:IsA("Model") and m:FindFirstChild("Button") and m.Button:FindFirstChild("TouchInterest") then return m end
+    end
+    return nil
+end
+
+function GU.SaberStep()
+    local stillOn = function() return GU.on.saber end
+    local CF = GU.B_CF
+    if lp.Data.Level.Value < 200 then return end
+    local jungle = workspace.Map.Jungle
+    if not GU.B_DoorSaber() then
+        if jungle.QuestPlates.Door.CanCollide then
+            local plate = GU.B_DoorTorch()
+            if plate then BnnToTarget(plate.Button.CFrame) end
+        elseif GU.B_DoorCup() then
+            local rs = CommF:InvokeServer("ProQuestProgress", "RichSon")
+            if rs ~= 0 and rs ~= 1 then
+                if not GU.B_HasTool("Cup") then
+                    if GU.Dist(CF.CupStart.Position) < 5 then
+                        BnnToTarget(CF.CupTouch)
+                        local hrp = GU.Hrp()
+                        local cup = workspace.Map.Desert.Cup
+                        firetouchinterest(cup, hrp, 0)
+                        firetouchinterest(cup, hrp, 1)
+                        return
+                    end
+                    BnnToTarget(CF.CupStart)
+                else
+                    GU.EquipByName("Cup")
+                    local cupTool = lp.Backpack:FindFirstChild("Cup") or lp.Character:FindFirstChild("Cup")
+                    local handle = cupTool and cupTool:FindFirstChild("Handle")
+                    local filled = handle and handle:FindFirstChild("TouchInterest") ~= nil
+                    if handle and filled then
+                        BnnToTarget(CF.CupFill)
+                    elseif handle then
+                        if GU.Dist(Vector3.new(1457.8768310547, 88.377502441406, -1390.6892089844)) > 8 then
+                            BnnToTarget(CFrame.new(1457.8768310547, 88.377502441406, -1390.6892089844))
+                        else
+                            CommF:InvokeServer("ProQuestProgress", "SickMan")
+                        end
+                    end
+                end
+            elseif rs == 0 then
+                local g = GU.FindBoss("Mob Leader")
+                if g then GU.B_Kill(g, stillOn, false, nil) end
+            elseif rs == 1 then
+                if not GU.B_HasTool("Relic") then
+                    if GU.Dist(CF.Relic.Position) > 8 then
+                        BnnToTarget(CF.Relic)
+                    else
+                        CommF:InvokeServer("ProQuestProgress", "RichSon")
+                    end
+                else
+                    GU.EquipByName("Relic")
+                    BnnToTarget(CFrame.new(-1405.3677978516, 29.977333068848, 4.5685839653015))
+                end
+            end
+        elseif not GU.B_HasTool("Torch") then
+            BnnToTarget(jungle.Torch.CFrame)
+        else
+            GU.EquipByName("Torch")
+            if GU.Dist(CF.TorchA.Position) < 5 then
+                BnnToTarget(CF.TorchB)
+                local torch = lp.Character and lp.Character:FindFirstChild("Torch")
+                if torch and torch:FindFirstChild("Handle") then
+                    local fire = workspace.Map.Desert.Burn.Fire
+                    firetouchinterest(torch.Handle, fire, 0)
+                    firetouchinterest(torch.Handle, fire, 1)
+                end
+                return
+            end
+            BnnToTarget(CF.TorchA)
+        end
+    else
+        local g = GU.FindBoss("Saber Expert")
+        if g then GU.B_Kill(g, stillOn, false, nil) end
+    end
+end
+
+-- NOTES:
+-- * GU.B_MOBS = `e`, GU.B_VISITED = `N` (banana dòng 6941). Dùng chung cho CDK Evil5 và TTK.
+-- * Vũ khí: banana equiptool(NameWeapon("Sword")) -> GU.EquipTip("Sword") (CDK/TTK); UsedualFlock (Yama/Tushita/Saber) -> EquipSelectedWeapon. Offset đứng đánh theo GU.AttackOffset(); riêng trong Heavenly/Hell Dimension giữ cố định (7,20,0) như banana.
+-- * SpecialHop("Raid Castle") và HopServer() (Cake Queen) -> GU.Hop(), không có dịch vụ key.
+-- * GetYama: banana gọi g.Name khi Elite chưa có (lỗi nil, không bao giờ nhận quest); bản này gọi CommF "EliteHunter" để nhận quest rồi chờ Elite xuất hiện. Có Elite thì giữ đúng logic cũ.
+-- * Thêm điều kiện thoát khi tắt cờ/Window.Destroyed vào các vòng chờ vốn không có (Good4 kill, đuốc, Evil3/Evil5, Cake Queen).
+-- * B_FarmHaunted: ghi nhận tên mob vào B_VISITED ngay cả khi không tìm thấy spawn part (banana chỉ ghi khi có part, dễ kẹt); nhánh mob không phải bảng của banana là mã chết nên bỏ.
+-- * CdkStep gọi CDKQuest Progress một lần (banana gọi hai lần cho Good và Evil, cùng kết quả). ProQuestProgress RichSon cũng gọi một lần mỗi bước.
+-- * Mastery kiếm (Yama/Tushita 350, Oroshi/Saishi/Shizu 300) đọc qua ItemReplicationService:ReadItem như banana. Không có phần nào chưa port; AutoCDK/AutoTushita bản nén ở banana dòng 21964/21997 trùng logic nên không port riêng.
+
+-- INTERVAL rainbow: 0.1
+-- INTERVAL soulGuitar: 0.1
+-- ---------- groupC: Auto Get Rainbow Haki + Auto Soul Guitar (banana 17359-17783) ----------
+
+GU.C_RainbowBosses = { "Stone", "Hydra Leader", "Kilo Admiral", "Captain Elephant", "Beautiful Pirate" }
+GU.C_SEA3 = { 7449423635, 100117331123089 }   -- CheckPlaceId
+GU.C_SEA2 = { 4442272183, 79091703265657 }    -- CheckPlaceId2
+GU.C_BlankTablets = { "Segment6", "Segment2", "Segment8", "Segment9", "Segment5" }
+GU.C_Trophy = { Segment1 = "Trophy1", Segment3 = "Trophy2", Segment4 = "Trophy3", Segment7 = "Trophy4", Segment10 = "Trophy5" }
+GU.C_Pipes = {
+    Part1 = "Really black", Part2 = "Really black", Part3 = "Dusty Rose", Part4 = "Storm blue", Part5 = "Really black",
+    Part6 = "Parsley green", Part7 = "Really black", Part8 = "Dusty Rose", Part9 = "Really black", Part10 = "Storm blue",
+}
+GU.C_seen = {}   -- bảng "N" của banana (tên mob đã thử trong danh sách)
+
+function GU.C_InSea(ids) return table.find(ids, game.PlaceId) ~= nil end
+function GU.C_Alive() return GU.on.soulGuitar and not Window.Destroyed end
+function GU.C_RbOn() return GU.on.rainbow and not Window.Destroyed end
+
+-- Đi theo đường dẫn tên con, trả nil nếu thiếu
+function GU.C_Path(root, ...)
+    local cur = root
+    for _, n in ipairs({ ... }) do
+        if not cur then return nil end
+        cur = cur:FindFirstChild(n)
+    end
+    return cur
+end
+
+-- DetectQuestRainBowHaki(R): không R -> false nếu đang có quest boss, ngược lại true; R -> tên boss trong tiêu đề quest
+function GU.C_RainbowQuest(wantName)
+    local main = lp.PlayerGui:FindFirstChild("Main")
+    local quest = main and main:FindFirstChild("Quest")
+    local titleObj = GU.C_Path(quest, "Container", "QuestTitle", "Title")
+    local text = titleObj and titleObj.Text or ""
+    local visible = quest and quest.Visible or false
+    if not wantName then
+        for _, n in ipairs(GU.C_RainbowBosses) do
+            if visible and string.find(text, n) then return false end
+        end
+        for _, n in ipairs(GU.C_RainbowBosses) do
+            if not string.find(text, n) or not visible then return true end
+        end
+    else
+        for _, n in ipairs(GU.C_RainbowBosses) do
+            if string.find(text, n) then return n end
+        end
+    end
+    return nil
+end
+
+function GU.RainbowStep()
+    if CommF:InvokeServer("HornedMan") == 1 then
+        GU.Notify("Done Get Rainbow Haki")
+        task.wait(5)
+        return
+    end
+    local npc = GU.FindNpc("Horned Man")
+    if GU.C_RainbowQuest() then
+        if not npc then return end
+        if lp:DistanceFromCharacter(npc.HumanoidRootPart.Position) > 8 then
+            BnnToTarget(npc.HumanoidRootPart.CFrame)
+        else
+            task.wait(2)
+            CommF:InvokeServer("HornedMan", "Bet")
+        end
+    else
+        local boss = GU.FindBoss(GU.C_RainbowQuest(true))
+        if boss then
+            GU.Kill(boss, GU.C_RbOn, false)
+        else
+            GU.Notify("Waiting Boss Spawn")
+            task.wait(5)
+        end
+    end
+end
+
+-- ---------- Soul Guitar ----------
+function GU.C_CountZombie()
+    local n = 0
+    local enemies = workspace:FindFirstChild("Enemies")
+    if not enemies then return 0 end
+    for _, m in ipairs(enemies:GetChildren()) do
+        local h = m:FindFirstChild("Humanoid")
+        if m.Name == "Living Zombie" and h and h.Health > 0 then n = n + 1 end
+    end
+    return n
+end
+
+function GU.C_HighHealthMob(names)
+    local best, bh = nil, 0
+    local enemies = workspace:FindFirstChild("Enemies")
+    if not enemies then return nil end
+    for _, m in ipairs(enemies:GetChildren()) do
+        if (typeof(names) == "table" and table.find(names, m.Name) or m.Name == names) and GU.Alive(m) then
+            local hp = m.Humanoid.Health
+            if hp > bh then bh, best = hp, m end
+        end
+    end
+    return best
+end
+
+function GU.C_FireClick(cd)
+    if cd then pcall(fireclickdetector, cd) end
+end
+
+-- GuitarPuzzleProgress (banana 17479)
+function GU.C_GuitarPuzzle()
+    local prog = CommF:InvokeServer("GuitarPuzzleProgress", "Check")
+    if not prog then
+        local sky = game.Lighting:FindFirstChild("Sky")
+        if sky and sky.MoonTextureId == "http://www.roblox.com/asset/?id=9709149431"
+            and (game.Lighting.ClockTime > 16 or game.Lighting.ClockTime < 5) then
+            local p = Vector3.new(-8654.314453125, 140.9499053955078, 6167.5283203125)
+            if lp:DistanceFromCharacter(p) > 50 then
+                BnnToTarget(CFrame.new(p))
+            end
+            CommF:InvokeServer("gravestoneEvent", 2)
+            CommF:InvokeServer("gravestoneEvent", 2, true)
+            task.wait(1)
+        else
+            GU.Notify("Hop Full Moon")
+            GU.Hop() -- banana: SpecialHop("FullMoon")
+        end
+        return
+    end
+    local gui = lp.PlayerGui:FindFirstChild("Main")
+    local dlg = gui and gui:FindFirstChild("Dialogue")
+    if dlg and dlg.Visible then
+        local vu = game:GetService("VirtualUser")
+        vu:Button1Down(Vector2.new(0, 0))
+        vu:Button1Down(Vector2.new(0, 0))
+    end
+    local function check() return CommF:InvokeServer("GuitarPuzzleProgress", "Check") end
+    local castle = GU.C_Path(workspace, "Map", "Haunted Castle")
+    if not check().Swamp then
+        local sp = Vector3.new(-10171.7607421875, 138.62667846679688, 6008.0654296875)
+        if (sp - GU.Hrp().Position).Magnitude > 100 then
+            BnnToTarget(CFrame.new(-10171.7607421875, 158.62667846679688, 6008.0654296875))
+        elseif GU.C_CountZombie() == 6 then
+            repeat
+                task.wait()
+                local g = GU.C_HighHealthMob("Living Zombie")
+                while g and GU.Alive(g) and GU.C_Alive() do
+                    task.wait()
+                    g = GU.C_HighHealthMob("Living Zombie")
+                    if not g then break end
+                    SizePart(g)
+                    EquipSelectedWeapon()
+                    ClickM1(g)
+                    BnnToTarget(g.HumanoidRootPart.CFrame * GU.AttackOffset())
+                end
+            until GU.C_CountZombie() == 0 or not GU.C_Alive()
+        end
+        return
+    elseif not check().Gravestones then
+        local gp = Vector3.new(-8761.4765625, 142.10487365722656, 6086.07861328125)
+        if lp:DistanceFromCharacter(gp) > 50 then
+            BnnToTarget(CFrame.new(gp))
+        elseif castle then
+            local list = {
+                GU.C_Path(castle, "Placard1", "Right", "ClickDetector"),
+                GU.C_Path(castle, "Placard2", "Right", "ClickDetector"),
+                GU.C_Path(castle, "Placard3", "Left", "ClickDetector"),
+                GU.C_Path(castle, "Placard4", "Right", "ClickDetector"),
+                GU.C_Path(castle, "Placard5", "Left", "ClickDetector"),
+                GU.C_Path(castle, "Placard6", "Left", "ClickDetector"),
+                GU.C_Path(castle, "Placard7", "Left", "ClickDetector"),
+            }
+            for i = 1, 7 do GU.C_FireClick(list[i]) end
+        end
+    elseif not check().Ghost then
+        local gh = Vector3.new(-9755.6591796875, 271.0661315917969, 6290.61474609375)
+        if lp:DistanceFromCharacter(gh) > 50 then
+            BnnToTarget(CFrame.new(gh))
+        end
+        CommF:InvokeServer("GuitarPuzzleProgress", "Ghost")
+        task.wait(3)
+    elseif not check().Trophies then
+        local tp = Vector3.new(-9530.0126953125, 6.104853630065918, 6054.83349609375)
+        if lp:DistanceFromCharacter(tp) > 50 then
+            BnnToTarget(CFrame.new(tp))
+        end
+        local tablet = castle and castle:FindFirstChild("Tablet")
+        if not tablet then return end
+        for _, name in ipairs(GU.C_BlankTablets) do
+            local seg = tablet:FindFirstChild(name)
+            if seg and seg.Line.Position.X ~= -9707.86328125 then
+                repeat
+                    task.wait()
+                    GU.C_FireClick(seg:FindFirstChild("ClickDetector"))
+                until seg.Line.Position.X == -9707.86328125 or not GU.C_Alive()
+            end
+        end
+        for segName, trophyName in pairs(GU.C_Trophy) do
+            local handle = GU.C_Path(castle, "Trophies", "Quest", trophyName, "Handle")
+            local seg = tablet:FindFirstChild(segName)
+            if handle and seg then
+                local l = tostring(handle.CFrame):split(", ")[4]
+                local want = (l == "1" or l == "-1") and "90" or "180"
+                if not string.find(tostring(seg.Line.Rotation.Z), want) then
+                    repeat
+                        task.wait()
+                        GU.C_FireClick(seg:FindFirstChild("ClickDetector"))
+                    until string.find(tostring(seg.Line.Rotation.Z), want) or not GU.C_Alive()
+                end
+            end
+        end
+    elseif not check().Pipes then
+        local floor = GU.C_Path(castle, "Lab Puzzle", "ColorFloor", "Model")
+        if not floor then return end
+        for partName, colorName in pairs(GU.C_Pipes) do
+            local part = floor:FindFirstChild(partName)
+            if part and part.BrickColor.Name ~= colorName then
+                repeat
+                    task.wait()
+                    GU.C_FireClick(part:FindFirstChild("ClickDetector"))
+                until part.BrickColor.Name == colorName or not GU.C_Alive()
+            end
+        end
+    end
+end
+
+-- DetectRequestSoulGuitar: danh sách mob, PlaceId cần đứng, remote travel
+function GU.C_RequestSoulGuitar()
+    if not GU.CountItem("Ectoplasm", 250) then
+        return { "Ship Deckhand", "Ship Steward", "Ship Officer", "Ship Engineer" }, GU.C_SEA2, "TravelDressrosa"
+    elseif not GU.CountItem("Bones", 500) then
+        return { "Reborn Skeleton", "Demonic Soul", "Living Zombie", "Posessed Mummy" }, GU.C_SEA3, "TravelZou"
+    end
+    return {}, nil, nil
+end
+
+-- Chest (banana GetNearestChest / PathFindChest, đánh dấu bằng IntValue "Ignored")
+function GU.C_NearestChest()
+    local best, bd = nil, math.huge
+    for _, c in ipairs(game:GetService("CollectionService"):GetTagged("_ChestTagged")) do
+        if c:IsA("BasePart") and not c:GetAttribute("IsDisabled") and not c:FindFirstChild("Ignored") then
+            local d = lp:DistanceFromCharacter(c.Position)
+            if d < bd then bd, best = d, c end
+        end
+    end
+    return best
+end
+function GU.C_PathChest()
+    local pirates = GU.C_Path(workspace, "_WorldOrigin", "PlayerSpawns", "Pirates")
+    if not pirates then return nil end
+    for _, m in ipairs(pirates:GetChildren()) do
+        if m:IsA("Model") and m:FindFirstChild("Part") and not m:FindFirstChild("Ignored") then return m end
+    end
+    return nil
+end
+function GU.C_HasFist()
+    return (lp.Character and lp.Character:FindFirstChild("Fist of Darkness") or lp.Backpack:FindFirstChild("Fist of Darkness")) ~= nil
+end
+
+-- AutoSoulGuitar (banana 17582)
+function GU.SoulGuitarStep()
+    if CommF:InvokeServer("soulGuitarBuy", true) == "[You already own this item.]" then
+        GU.Notify("[You already own this item.]")
+        task.wait(5)
+        return
+    end
+    local frag = lp:FindFirstChild("Data") and lp.Data:FindFirstChild("Fragments")
+    if not frag or frag.Value < 5000 then
+        GU.Notify("Frag >= 5k")
+        task.wait(5)
+        return
+    end
+    GU.ResetInventory()
+    if GU.CountItem("Dark Fragment", 1) and GU.CountItem("Ectoplasm", 250) and GU.CountItem("Bones", 500) then
+        CommF:InvokeServer("soulGuitarBuy", true)
+        CommF:InvokeServer("soulGuitarBuy")
+        if GU.C_InSea(GU.C_SEA3) then
+            GU.C_GuitarPuzzle()
+        else
+            CommF:InvokeServer("TravelZou")
+        end
+        return
+    end
+    if not GU.CountItem("Dark Fragment", 1) then
+        if GU.C_InSea(GU.C_SEA2) then
+            local boss = GU.FindBoss("Darkbeard")
+            if boss then
+                GU.Kill(boss, GU.C_Alive, false)
+            elseif GU.C_HasFist() then
+                local det = GU.C_Path(workspace, "Map", "DarkbeardArena", "Summoner", "Detection")
+                if not det then return end
+                if (det.Position - GU.Hrp().Position).Magnitude <= 5 then
+                    GU.EquipByName("Fist of Darkness")
+                    local fist = lp.Character and lp.Character:FindFirstChild("Fist of Darkness")
+                    local handle = fist and fist:FindFirstChild("Handle")
+                    if handle then
+                        pcall(firetouchinterest, handle, det, 0)
+                        pcall(firetouchinterest, handle, det, 1)
+                    end
+                    pcall(firetouchinterest, GU.Hrp(), det, 0)
+                    pcall(firetouchinterest, GU.Hrp(), det, 1)
+                else
+                    BnnToTarget(det.CFrame)
+                end
+            else
+                local chest = GU.C_NearestChest()
+                if chest then
+                    local near0
+                    repeat
+                        task.wait()
+                        if not GU.Hrp() then break end
+                        if (GU.Hrp().Position - chest.Position).Magnitude <= 5 then
+                            if not near0 then
+                                near0 = tick()
+                            elseif tick() - near0 >= 5 then
+                                Instance.new("IntValue", chest).Name = "Ignored"
+                                task.wait(0.5)
+                            end
+                            GU.PressKey(Enum.KeyCode.Space, 0)
+                            CancelFlightOnly()
+                        end
+                        BnnToTarget(chest.CFrame, true)
+                    until not chest.Parent or not GU.C_Alive() or GU.C_HasFist()
+                        or chest:GetAttribute("IsDisabled") or chest:FindFirstChild("Ignored")
+                        or not chest:FindFirstChild("TouchInterest")
+                else
+                    local m = GU.C_PathChest()
+                    if m then
+                        BnnToTarget(m.Part.CFrame)
+                        if (m.Part.Position - GU.Hrp().Position).Magnitude <= 100 or GU.C_NearestChest() then
+                            Instance.new("IntValue", m).Name = "Ignored"
+                        end
+                    else
+                        local pirates = GU.C_Path(workspace, "_WorldOrigin", "PlayerSpawns", "Pirates")
+                        if pirates then
+                            for _, p in ipairs(pirates:GetChildren()) do
+                                local flag = p:FindFirstChild("Ignored")
+                                if flag then flag:Destroy() end
+                            end
+                        end
+                    end
+                end
+            end
+        else
+            CommF:InvokeServer("TravelDressrosa")
+        end
+    else
+        local names, placeIds, travel = GU.C_RequestSoulGuitar()
+        if placeIds and GU.C_InSea(placeIds) then
+            local mob = GU.NearestMob(names)
+            if mob then
+                GU.Kill(mob, GU.C_Alive, true)
+            elseif type(names) == "table" then
+                if #GU.C_seen >= #names then
+                    GU.C_seen = {}
+                    return
+                end
+                local nextName
+                for _, n in ipairs(names) do
+                    if not table.find(GU.C_seen, n) then nextName = n break end
+                end
+                local spawn = nextName and GU.SpawnFor(nextName, false)
+                if spawn then
+                    table.insert(GU.C_seen, nextName)
+                    repeat
+                        task.wait()
+                        BnnToTarget(spawn.CFrame * CFrame.new(0, 60, 0))
+                    until (GU.Hrp() and (spawn.Position - GU.Hrp().Position).Magnitude <= 100)
+                        or GU.NearestMob(names) or not GU.C_Alive()
+                    task.wait(1)
+                end
+            else
+                local spawn = GU.SpawnFor(names, true)
+                if spawn then
+                    Instance.new("IntValue", spawn).Name = "Ignored"
+                    repeat
+                        task.wait()
+                        BnnToTarget(spawn.CFrame * CFrame.new(0, 60, 0))
+                    until (GU.Hrp() and (spawn.Position - GU.Hrp().Position).Magnitude <= 100)
+                        or GU.NearestMob(names) or not GU.C_Alive()
+                    task.wait(1)
+                else
+                    GU.ClearIgnored()
+                end
+            end
+        elseif travel then
+            CommF:InvokeServer(travel)
+        end
+    end
+end
+
+-- NOTES:
+-- * Banana dùng toTarget/UsedualFlock/sizepart/ClickM1 -> BnnToTarget/EquipSelectedWeapon/SizePart/ClickM1 qua GU.Kill (thứ tự trong vòng đánh hơi khác, không đáng kể).
+-- * GuitarPuzzleProgress: SpecialHop("FullMoon") (dịch vụ hop có Key) thay bằng GU.Hop() ngẫu nhiên, không lọc trăng tròn.
+-- * Các vòng repeat trong puzzle (tablet/trophy/pipes/zombie) thêm điều kiện thoát khi tắt cờ; zombie có chặn nil khi mob biến mất.
+-- * DetectPartSpawnMob dùng GU.SpawnFor (GetSpawnParts, không quét getnilinstances như banana); bảng "N" thành GU.C_seen.
+-- * Chest: GetNearestChest/PathFindChest dùng IntValue "Ignored" như banana (hub Stack Farm dùng bảng Lua); TweenManager.CancelCurrent -> CancelFlightOnly.
+-- * Kiểm kho (GU.CountItem) reset cache mỗi bước SoulGuitar để số Ectoplasm/Bones mới.
+-- * Hàm banana GetRainBowHaki: NPC Horned Man nil thì bỏ qua lượt (banana sẽ lỗi, bị pcall bắt).
+-- * firetouchinterest/fireclickdetector gọi qua pcall (executor global).
+-- * Chưa port gì bị bỏ sót; toàn bộ 17359-17783 đã đọc.
+
+-- groupD: Mastery Weapon + Upgrade Weapon (banana 19008-19360)
+-- INTERVAL mastery600Melee: 0.03
+-- INTERVAL mastery600Sword: 0.03
+-- INTERVAL upgradeSword: 0.1
+-- INTERVAL upgradeGun: 0.1
+
+-- ===== Dữ liệu =====
+GU.D_Melees = {
+    ["Superhuman"] = 1, ["Death Step"] = 2, ["Sharkman Karate"] = 3, ["Electric Claw"] = 4,
+    ["Dragon Talon"] = 5, ["Black Leg"] = 6, ["Fishman Karate"] = 7, ["Electro"] = 8, ["Dragon Claw"] = 9,
+}
+GU.D_blMelee = {}   -- BlMeleeFarmMastery: melee đã đạt 600
+GU.D_smith = nil    -- CFrame Blacksmith (biến g của banana)
+GU.D_info = nil     -- thông tin nâng cấp (biến f của banana)
+GU.D_visited = {}   -- bảng N của banana (nhóm spawn đã ghé khi vật liệu là bảng nhiều quái)
+GU.statusUpgrade = nil -- (tuỳ chọn) hàm(text) để UI hiện StatusUpgradeWP
+
+GU.D_Materials = {
+    ["Ectoplasm"] = { "Ship Deckhand", "Ship Engineer", "Ship Steward", "Ship Officer", "Cursed Captain" },
+    ["Magma Ore"] = { "Lava Pirate", "Magma Ninja" },
+    ["Leather"] = { "Jungle Pirate", "Musketeer Pirate" },
+    ["Scrap Metal"] = { "Jungle Pirate" },
+    ["Angel Wings"] = { "God's Guard", "Shanda", "Royal Squad", "Royal Soldier" },
+    ["Fish Tail"] = { "Fishman Raider", "Fishman Captain" },
+    ["Radioactive Material"] = { "Factory Staff" },
+    ["Vampire Fang"] = { "Vampire" },
+    ["Mystic Droplet"] = { "Sea Soldier", "Water Fighter" },
+    ["Mini Tusk"] = { "Mythological Pirate" },
+    ["Gunpowder"] = { "Pistol Billionaire" },
+    ["Demonic Wisp"] = { "Demonic Soul" },
+    ["Dragon Scale"] = { "Dragon Crew Archer", "Dragon Crew Warrior" },
+    ["Conjured Cocoa"] = { "Cocoa Warrior", "Chocolate Bar Battler" },
+    ["Bones"] = { "Reborn Skeleton", "Demonic Soul", "Living Zombie", "Posessed Mummy" },
+}
+-- NameWorldMaterials: vật liệu -> { [PlaceId] = remote travel }
+function GU.D_WorldMaterials()
+    local pid = game.PlaceId
+    local id1 = pid == 100117331123089 and 100117331123089 or 7449423635
+    local id2 = pid == 4442272183 and 4442272183 or 79091703265657
+    local id3 = pid == 2753915549 and 2753915549 or 85211729168715
+    return {
+        ["Ectoplasm"] = { [id2] = "TravelDressrosa" },
+        ["Magma Ore"] = { [id2] = "TravelDressrosa" },
+        ["Leather"] = { [id1] = "TravelZou" },
+        ["Scrap Metal"] = { [id1] = "TravelZou" },
+        ["Angel Wings"] = { [id3] = "TravelMain" },
+        ["Fish Tail"] = { [id1] = "TravelZou" },
+        ["Radioactive Material"] = { [id2] = "TravelDressrosa" },
+        ["Vampire Fang"] = { [id2] = "TravelDressrosa" },
+        ["Mystic Droplet"] = { [id2] = "TravelDressrosa" },
+        ["Mini Tusk"] = { [id1] = "TravelZou" },
+        ["Gunpowder"] = { [id1] = "TravelZou" },
+        ["Demonic Wisp"] = { [id1] = "TravelZou" },
+        ["Dragon Scale"] = { [id1] = "TravelZou" },
+        ["Conjured Cocoa"] = { [id1] = "TravelZou" },
+        ["Bones"] = { [id1] = "TravelZou" },
+    }, id1, id2, id3
+end
+
+-- ===== Helper =====
+function GU.D_Status(text)
+    if GU.statusUpgrade then pcall(GU.statusUpgrade, text) end
+end
+
+-- NameWeapon của banana trả TÊN tool (hub trả Tool)
+function GU.D_WpName(tip)
+    local tool = NameWeapon(tip)
+    return tool and tool.Name or nil
+end
+
+-- B() của banana: danh sách { Name, Type, Count, Mastery, Rarity, Upgrades, ... } từ ItemReplicationService
+function GU.D_Items()
+    local out = {}
+    pcall(function()
+        local IRS = require(ReplicatedStorage:WaitForChild("ItemReplicationService"))
+        local cfg = require(ReplicatedStorage:WaitForChild("ItemConfig"))
+        local KEYS = IRS.KEYS
+        for _, item in IRS:GetItems(KEYS.QUANTITY) do
+            if item.Value and item.Value > 0 then
+                local ok, c = pcall(function() return cfg.match(item.ItemId):unwrap() end)
+                if ok and c and c.Display then
+                    local cat, key = c.Display.Category, c.Index and c.Index.StorageKey
+                    local nm
+                    if cat == "Blox Fruit" then
+                        nm = key or c.Display.Name or ("ItemId_" .. item.ItemId)
+                    else
+                        nm = c.Display.Name or key or ("ItemId_" .. item.ItemId)
+                    end
+                    local mastery = IRS:ReadItem(KEYS.MASTERY, item.ItemId, item.NetworkedUID) or 0
+                    local upgrades = item.Upgrades
+                    if upgrades == nil and KEYS.UPGRADES then
+                        local okU, v = pcall(function() return IRS:ReadItem(KEYS.UPGRADES, item.ItemId, item.NetworkedUID) end)
+                        if okU then upgrades = v end
+                    end
+                    table.insert(out, {
+                        Name = nm, Type = cat, Count = item.Value, Mastery = mastery,
+                        Rarity = (c.Display and c.Display.Rarity) or item.Rarity or (c.Rarity) or 0,
+                        Upgrades = upgrades or 0, ItemId = item.ItemId, UID = item.NetworkedUID,
+                    })
+                end
+            end
+        end
+    end)
+    return out
+end
+
+-- ===== Mastery 600 Melees =====
+function GU.D_DetectMelee()
+    local best, bestName = math.huge, nil
+    for name, order in pairs(GU.D_Melees) do
+        if not table.find(GU.D_blMelee, name) then
+            if best > order then best, bestName = order, name end
+        end
+    end
+    return bestName
+end
+
+-- CheckMasteryMelee(name): Level.Value của tool melee (Character trước, rồi Backpack)
+function GU.D_CheckMelee(name)
+    for _, container in ipairs({ lp.Character, lp.Backpack }) do
+        if container then
+            for _, tool in ipairs(container:GetChildren()) do
+                if tool:IsA("Tool") and ((name and tool.Name == name) or (not name and tool.ToolTip == "Melee")) then
+                    local lv = tool:FindFirstChild("Level")
+                    return lv and lv.Value or nil
+                end
+            end
+        end
+    end
+    return nil
+end
+
+-- Lưu ý: phần đánh quái là Mastery Farm của hub (UI bật MasteryState với method "Melee"); bước này chỉ mua/đổi melee
+function GU.MasteryMeleeStep()
+    local name = GU.D_DetectMelee()
+    if not name then return end
+    if not lp.Character:FindFirstChild(name) and not lp.Backpack:FindFirstChild(name) then
+        if name == "Dragon Claw" then
+            CommF:InvokeServer("BlackbeardReward", "DragonClaw", "1")
+            CommF:InvokeServer("BlackbeardReward", "DragonClaw", "2")
+            return
+        end
+        CommF:InvokeServer("Buy" .. string.gsub(name, " ", ""))
+    elseif (GU.D_CheckMelee(name) or 0) >= 600 then
+        table.insert(GU.D_blMelee, name)
+    end
+end
+
+-- ===== Mastery 600 Sword =====
+-- Kiếm Rarity cao nhất trong kho có Mastery < 600
+function GU.D_DetectSwordUnlock()
+    local rar, pick = 0, nil
+    for _, it in ipairs(GU.D_Items()) do
+        if it.Type == "Sword" and it.Mastery < 600 then
+            if rar < it.Rarity then rar, pick = it.Rarity, it.Name end
+        end
+    end
+    return pick
+end
+
+function GU.MasterySwordStep()
+    local name = GU.D_DetectSwordUnlock()
+    if name and not lp.Backpack:FindFirstChild(name) and not lp.Character:FindFirstChild(name) then
+        CommF:InvokeServer("LoadItem", name)
+    end
+end
+
+-- ===== Upgrade Weapon =====
+function GU.D_DetectGunUnlock()
+    local rar, pick = 0, nil
+    for _, it in ipairs(GU.D_Items()) do
+        if it.Type == "Gun" and it.Mastery < 600 then
+            if rar < it.Rarity then rar, pick = it.Rarity, it.Name end
+        end
+    end
+    return pick
+end
+
+-- DetectItemUpgrade(tip): { [tênVậtLiệu] = số cần, NameWp, Physical }
+function GU.D_DetectItemUpgrade(tip)
+    local tool = NameWeapon(tip)
+    local res = CommF:InvokeServer("UpgradeItem", "Check", tool)
+    local info = {}
+    for _, req in next, res.Required, nil do
+        info[req.Name] = req.Required
+    end
+    info.NameWp = res.Result.Name
+    info.Physical = res.Result.Physical
+    return info
+end
+
+-- Kiếm/súng Rarity cao nhất có Upgrades == 0 (bằng Rarity thì lấy cái sau)
+function GU.D_DetectNameWpUpgrade(tipType)
+    local rar, pick = 0, nil
+    for _, it in ipairs(GU.D_Items()) do
+        if it.Type == tipType and it.Upgrades == 0 then
+            if rar < it.Rarity then
+                rar, pick = it.Rarity, it.Name
+            else
+                if rar == it.Rarity then pick = it.Name end
+            end
+        end
+    end
+    return pick
+end
+
+-- Vật liệu còn thiếu: ưu tiên loại có ở world hiện tại (trừ Dark Fragment), rồi loại bất kỳ
+function GU.D_DetectMaterials()
+    local info = GU.D_info
+    if not info then return nil end
+    local world = GU.D_WorldMaterials()
+    for name, need in next, info, nil do
+        if name ~= "NameWp" and name ~= "Physical" and not GU.CountItem(name, need)
+            and name ~= "Dark Fragment" and world[name] and world[name][game.PlaceId] then
+            return name
+        end
+    end
+    for name, need in next, info, nil do
+        if name ~= "NameWp" and name ~= "Physical" and not GU.CountItem(name, need) then
+            return name
+        end
+    end
+    return nil
+end
+
+function GU.D_AutoUpgrade(tip)
+    local function stillOn() return GU.on.upgradeSword or GU.on.upgradeGun end
+    local target = GU.D_DetectNameWpUpgrade(tip)
+
+    -- Đổi sang vũ khí cần nâng cấp
+    if GU.D_WpName(tip) ~= target then
+        GU.D_Status("Change Weapon" .. tostring(target))
+        if target then CommF:InvokeServer("LoadItem", target) end
+        return
+    end
+
+    -- Tìm Blacksmith và lấy thông tin nâng cấp
+    if not GU.D_info or GU.D_info.NameWp ~= target then
+        if not GU.D_smith then
+            local npcs = workspace:FindFirstChild("NPCs")
+            if npcs then
+                for _, d in ipairs(npcs:GetDescendants()) do
+                    if d:IsA("Model") and d.Name == "Blacksmith" and d:FindFirstChild("Head") then
+                        GU.D_smith = d.Head.CFrame * CFrame.new(0, -2, 2)
+                    end
+                end
+            end
+            local rsNpcs = ReplicatedStorage:FindFirstChild("NPCs")
+            if rsNpcs then
+                for _, d in ipairs(rsNpcs:GetDescendants()) do
+                    if d:IsA("Model") and d.Name == "Blacksmith" and d:FindFirstChild("Head") and not GU.D_smith then
+                        GU.D_smith = d.Head.CFrame * CFrame.new(0, -2, 2)
+                    end
+                end
+            end
+        else
+            GU.D_Status("Get info Upgrade WP")
+            if lp:DistanceFromCharacter(GU.D_smith.Position) > 10 then
+                BnnToTarget(GU.D_smith, true)
+            else
+                GU.D_info = GU.D_DetectItemUpgrade(tip)
+            end
+        end
+        return
+    end
+
+    local missing = GU.D_info and GU.D_DetectMaterials() or nil
+
+    -- Đủ vật liệu: tới Blacksmith và nâng cấp
+    if GU.D_info and not missing then
+        GU.D_Status("Go Upgrade Weapon")
+        BnnToTarget(GU.D_smith, true)
+        if lp:DistanceFromCharacter(GU.D_smith.Position) < 10 then
+            local pg = lp:FindFirstChild("PlayerGui")
+            local main = pg and pg:FindFirstChild("Main")
+            local craft = main and main:FindFirstChild("Craft")
+            if craft and craft.Visible then
+                task.wait(1)
+                pcall(function()
+                    local bottom = craft.Main.Bottom
+                    for _, c in pairs(getconnections(bottom.Confirm.Activated)) do c.Function() end
+                    if not bottom.Confirm.Visible then
+                        for _, c in pairs(getconnections(bottom.Close.Activated)) do c.Function() end
+                    end
+                end)
+            else
+                local tool = NameWeapon(tip)
+                local f = CommF:InvokeServer("UpgradeItem", "Check", tool)
+                pcall(function()
+                    require(lp.PlayerGui.Main.UIController.Craft)(f.Required, f.Result, f.ResultStats)
+                end)
+                task.wait(1)
+            end
+        end
+    end
+
+    -- Thiếu vật liệu: đi farm
+    if missing then
+        local mobs = GU.D_Materials[missing]
+        if not mobs then
+            GU.Notify("Not Support Material " .. missing .. " Sorry")
+            task.wait(5)
+            return
+        end
+        local world, id1, id2, id3 = GU.D_WorldMaterials()
+        if not (world[missing] and world[missing][game.PlaceId]) then
+            local w = world[missing]
+            local remote = w and (w[id2] or w[id3] or w[id1])
+            if remote then CommF:InvokeServer(remote) end
+            return
+        end
+        GU.D_Status("Farm Material " .. missing)
+        local mob = GU.NearestMob(mobs)
+        if not mob then
+            if typeof(mobs) == "table" then
+                -- vật liệu là bảng nhiều loại quái: lần lượt ghé từng loại
+                if #GU.D_visited >= #mobs then
+                    GU.D_visited = {}
+                    return
+                end
+                local pick
+                for _, nm in ipairs(mobs) do
+                    if not table.find(GU.D_visited, nm) then pick = nm break end
+                end
+                local part = pick and GU.SpawnFor(pick)
+                if part then
+                    table.insert(GU.D_visited, pick)
+                    repeat
+                        task.wait()
+                        BnnToTarget(part.CFrame * CFrame.new(0, 60, 0))
+                    until GU.Dist(part.Position) <= 100 or GU.NearestMob(mobs) or not stillOn() or Window.Destroyed
+                    task.wait(1)
+                end
+            else
+                local part = GU.SpawnFor(mobs[1], true)
+                if part then
+                    Instance.new("IntValue", part).Name = "Ignored"
+                    repeat
+                        task.wait()
+                        BnnToTarget(part.CFrame * CFrame.new(0, 60, 0))
+                    until GU.Dist(part.Position) <= 100 or GU.NearestMob(mobs) or not stillOn() or Window.Destroyed
+                    task.wait(1)
+                else
+                    GU.ClearIgnored()
+                end
+            end
+        else
+            GU.Kill(mob, stillOn, true)
+        end
+    end
+end
+
+function GU.UpgradeSwordStep() GU.D_AutoUpgrade("Sword") end
+function GU.UpgradeGunStep() GU.D_AutoUpgrade("Gun") end
+
+-- NOTES:
+-- * NameMaterials của banana luôn là bảng nên nhánh chuỗi (Ignored) là mã chết trong thực tế; port giữ nhánh đó nhưng mọi vật liệu đều đi nhánh bảng như banana.
+-- * Hai toggle Mastery 600 trong banana còn bật Mastery Farm (o:SetStage(true), d:SetValue("Melee"/"Sword")). Port KHÔNG làm; UI cần tự bật MasteryState.enabled và đặt MasteryState.method = "Melee"/"Sword" (cũng nhớ tắt khi tắt công tắc, như banana).
+-- * B() của banana không có trường Upgrades/Rarity trong bản decompile (S.Upgrades == 0 sẽ luôn sai). GU.D_Items đọc item.Upgrades hoặc KEYS.UPGRADES nếu có, không thì mặc định 0; Rarity lấy c.Display.Rarity hoặc c.Rarity hoặc 0. Cần thử trong game; nếu Rarity luôn 0 thì chọn vũ khí cuối danh sách.
+-- * D_DetectItemUpgrade gọi remote Check 1 lần thay vì 3 lần (cùng kết quả).
+-- * GU.D_Status chỉ gọi GU.statusUpgrade(text) nếu UI gán (thay StatusUpgradeWP label).
+-- * NameWeapon của hub trả Tool, banana trả tên: dùng GU.D_WpName.
+-- * Dùng GU.CountItem (cache 1s) cho CheckCountItem.
+
+
+    -- =====================================================
+    -- GIAO DIỆN — đúng thứ tự trang "Get and Upgrade Items" của banana (17328-19360)
+    -- =====================================================
+    local function AddToggle(section, name, desc, callback)
+        section:CreateToggle({ Name = name, Desc = desc, Default = false, Callback = callback })
+        if desc then section:CreateLabel({ Name = "   " .. desc }) end
+    end
+    local function Run(key, interval, step)
+        return function(on) GU.Loop(key, on, interval, step) end
+    end
+
+    -- Mastery 600 của banana bật Farm Mastery (o:SetStage) và đặt phương thức (d:SetValue). Ở hub là MasteryState.
+    local function MasteryToggle(key, method, step)
+        return function(on)
+            if on then
+                MasteryState.enabled = true
+                MasteryState.method = method
+                GU.masteryOwner = key
+                pcall(function() SkillApi.EnsureAimHook() end)
+            elseif GU.masteryOwner == key then
+                GU.masteryOwner = nil
+                MasteryState.enabled = false
+                MasteryState.active = false
+            end
+            GU.Loop(key, on, 0.03, step)
+        end
+    end
+
+    local GetItemsSection = GetItemsTab:CreateSection("Get Items")
+    AddToggle(GetItemsSection, "Auto Trade Bone", nil, Run("tradeBone", 0.5, GU.TradeBoneStep))
+    AddToggle(GetItemsSection, "Auto Buy Legendary Sword", nil, Run("legendary", 0.5, GU.LegendaryStep))
+    AddToggle(GetItemsSection, "Auto Buy Haki Color", nil, Run("hakiColor", 0.5, GU.HakiColorStep))
+    AddToggle(GetItemsSection, "Hop Server [ Haki color or Legendary Sword]", nil,
+        function(on) GU.on.hopSwordHaki = on == true end)
+    AddToggle(GetItemsSection, "Auto Get Rainbow Haki", nil, Run("rainbow", 0.1, GU.RainbowStep))
+    AddToggle(GetItemsSection, "Auto Soul Guitar", nil, Run("soulGuitar", 0.1, GU.SoulGuitarStep))
+
+    local CDK_HOP_OPTIONS = { "Find Cake Queen", "Hop Raid Castle [ Delay 20s Hop Because check Raids Castle ]" }
+    if type(GetItemsSection.CreateMultiSelectionBox) == "function" then
+        GetItemsSection:CreateMultiSelectionBox({
+            Name = "Select Method Hop CDK1", Options = CDK_HOP_OPTIONS, Height = 90,
+            Callback = function(list)
+                GU.cdkHop = {}
+                for _, n in ipairs(list) do GU.cdkHop[n] = true end
+            end,
+        })
+    else
+        for _, n in ipairs(CDK_HOP_OPTIONS) do
+            GetItemsSection:CreateToggle({
+                Name = "Select Method Hop CDK1: " .. n, Default = false,
+                Callback = function(on) GU.cdkHop[n] = on == true or nil end,
+            })
+        end
+    end
+
+    AddToggle(GetItemsSection, "Auto CDK", nil, Run("cdk", 0.1, GU.CdkStep))
+    AddToggle(GetItemsSection, "Auto Yama", nil, Run("yama", 0.1, GU.YamaStep))
+    AddToggle(GetItemsSection, "Auto Tushita", nil, Run("tushita", 0.03, GU.TushitaStep))
+    AddToggle(GetItemsSection, "Auto TTK", nil, Run("ttk", 0.1, GU.TtkStep))
+    AddToggle(GetItemsSection, "Auto Saber", nil, Run("saber", 0.1, GU.SaberStep))
+    AddToggle(GetItemsSection, "Auto Craft Item Shark Anchor", nil, Run("sharkAnchor", 0.1, GU.SharkAnchorStep))
+    AddToggle(GetItemsSection, "Auto Yoru Mini",
+        "u need have 3 haki legendary, it will auto chest, kill Elite Hunter Find Chalice, Summon And Kill Rip Indra",
+        Run("yoru", 0.1, GU.YoruStep))
+    AddToggle(GetItemsSection, "Auto Yoru Mini (Hop Server)",
+        "Hop sau 20 chest (hub chưa có ô chỉnh số chest như tab Farming Other của banana)",
+        function(on) GU.on.yoruHop = on == true end)
+
+    local MasteryWeaponSection = GetItemsTab:CreateSection("Mastery Weapon")
+    AddToggle(MasteryWeaponSection, "Auto Farm Mastery 600 Melees", nil,
+        MasteryToggle("mastery600Melee", "Melee", GU.MasteryMeleeStep))
+    AddToggle(MasteryWeaponSection, "Auto Farm Mastery 600 Sword In Inventory", nil,
+        MasteryToggle("mastery600Sword", "Sword", GU.MasterySwordStep))
+
+    local UpgradeWeaponSection = GetItemsTab:CreateSection("Upgrade Weapon")
+    local UpgradeLabel = UpgradeWeaponSection:CreateLabel({ Name = "Upgrade Weapon: —" })
+    GU.statusUpgrade = function(text) pcall(function() UpgradeLabel:Set(text) end) end
+    AddToggle(UpgradeWeaponSection, "Auto Upgrade Sword Inventory", nil, Run("upgradeSword", 0.1, GU.UpgradeSwordStep))
+    AddToggle(UpgradeWeaponSection, "Auto Upgrade Gun Inventory", nil, Run("upgradeGun", 0.1, GU.UpgradeGunStep))
+
+end
 
 -- STARTUP
 task.delay(0.8, function()
