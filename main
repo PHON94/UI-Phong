@@ -57,13 +57,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-    OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {2, 1, 2, 2, 2, 2},
-    TabBatchDelay       = 10,
-    TabRevealStagger    = 10,
 })
 
 -- SERVICES
@@ -10276,6 +10269,10 @@ do
                 if not ok and GU.lastErr[key] ~= tostring(err) then
                     GU.lastErr[key] = tostring(err)
                     warn("[Get Items] " .. key .. ": " .. tostring(err))
+                    -- Hiện lỗi lên màn hình (trước đây chỉ ghi console F9 nên công tắc trông như "đứng im không phản ứng")
+                    if GU.A_NotifyOnce then
+                        pcall(GU.A_NotifyOnce, "err_" .. key, "[" .. key .. "] lỗi: " .. string.sub(tostring(err), 1, 160), 8)
+                    end
                 end
                 task.wait(interval)
             end
@@ -11126,22 +11123,43 @@ function GU.CdkStep()
         return
     end
     local c = lp.Character
+    if not c then task.wait(1) return end
     if not c:FindFirstChild("Tushita") and not lp.Backpack:FindFirstChild("Tushita")
         and not c:FindFirstChild("Yama") and not lp.Backpack:FindFirstChild("Yama") then
         CommF:InvokeServer("LoadItem", "Tushita")
         return
     end
     local prog = CommF:InvokeServer("CDKQuest", "Progress", "Good")
+    if type(prog) ~= "table" then
+        -- Khác banana: banana ném lỗi "attempt to index" ở đây rồi pcall nuốt, nên không bao giờ biết vì sao đứng yên
+        GU.A_NotifyOnce("cdkProgress", "CDK: server trả tiến độ quest không hợp lệ (" .. typeof(prog) .. "), đang thử lại", 10)
+        task.wait(2)
+        return
+    end
     local good, evil = prog.Good, prog.Evil
+    -- Báo trạng thái quest mỗi 10s để biết nó đang ở bước nào (không có trong banana)
+    GU.A_NotifyOnce("cdkState", "CDK: Good=" .. tostring(good) .. " Evil=" .. tostring(evil), 10)
     local pedestal
     if good == 4 and evil == 3 then pedestal = "Pedestal2"
     elseif good == 3 and evil == 4 then pedestal = "Pedestal1" end
-    local cursed = workspace.Map.Turtle.Cursed
+    -- Khác banana: banana chỉ chạm Map.Turtle.Cursed khi thật sự cần bệ đá. Bản cũ ở đây lấy nó vô điều kiện mỗi nhịp,
+    -- nên Turtle chưa nạp / không phải Sea 3 là CdkStep ném lỗi ngay và không bao giờ tới các lệnh StartTrial / quest bên dưới.
+    local function GetCursed()
+        local map = workspace:FindFirstChild("Map")
+        local turtle = map and map:FindFirstChild("Turtle")
+        return turtle and turtle:FindFirstChild("Cursed")
+    end
     if pedestal then
-        if GU.Dist(cursed[pedestal].Position) < 10 then
-            fireproximityprompt(cursed[pedestal].ProximityPrompt)
+        local cursed = GetCursed()
+        local ped = cursed and cursed:FindFirstChild(pedestal)
+        if ped then
+            if GU.Dist(ped.Position) < 10 then
+                fireproximityprompt(ped.ProximityPrompt)
+            else
+                BnnToTarget(ped.CFrame)
+            end
         else
-            BnnToTarget(cursed[pedestal].CFrame)
+            GU.A_NotifyOnce("cdkTurtle", "CDK: chưa thấy bệ đá ở Turtle Island (Map.Turtle.Cursed.Pedestal), cần đứng ở Sea 3", 10)
         end
     end
     local dlg = lp.PlayerGui:FindFirstChild("Main") and lp.PlayerGui.Main:FindFirstChild("Dialogue")
@@ -11151,7 +11169,13 @@ function GU.CdkStep()
         vu:Button1Down(Vector2.new(0, 0))
     end
     if good == 4 and evil == 4 then
-        local p3 = cursed.Pedestal3
+        local cursed = GetCursed()
+        local p3 = cursed and cursed:FindFirstChild("Pedestal3")
+        if not p3 or not cursed:FindFirstChild("PlacedGem") then
+            GU.A_NotifyOnce("cdkTurtle", "CDK: chưa thấy Pedestal3 ở Turtle Island, cần đứng ở Sea 3", 10)
+            task.wait(2)
+            return
+        end
         if GU.Dist(p3.Position) > 10 then
             BnnToTarget(p3.CFrame)
         elseif cursed.PlacedGem.Transparency == 0 then
