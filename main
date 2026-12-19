@@ -57,13 +57,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-      OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {2, 1, 2, 2, 2, 2},
-    TabBatchDelay       = 10,
-    TabRevealStagger    = 10,
 })
 
 -- SERVICES
@@ -87,6 +80,7 @@ StackFarmTab = Window:CreateTab("Stack Farm") -- biến global: hub sát giới 
 FruitRaidTab = Window:CreateTab("Fruits and Raid,Dunge") -- biến global, đứng sau Stack Farm như banana
 local SeaEventTab     = Window:CreateTab("Sea Event")
 local V4Tab          = Window:CreateTab("V4")
+VolcanoTab = Window:CreateTab("Volcano Event") -- biến global: hub sát giới hạn 200 biến local, đứng dưới tab V4
 GetItemsTab = Window:CreateTab("Get and Upgrade Items") -- biến global: hub sát giới hạn 200 biến local
 
 
@@ -7417,6 +7411,745 @@ do
         end
     end)
 
+    -- Xuất hàm thuyền cho tab Volcano Event (Auto Find Prehistoric Island). Bảng, không thêm biến local.
+    PhongSea = {
+        CheckBoat = CheckBoat, SetBoatNoclip = SetBoatNoclip, ManageTween = ManageTween,
+        StopAllBoatTweens = StopAllBoatTweens, DistanceToNearestIsland = DistanceToNearestIsland,
+        Fly = Fly, IsSitting = IsSitting, SE = SE, TIKI_SPOT = TIKI_SPOT,
+    }
+end
+
+-- =====================================================
+-- TAB: VOLCANO EVENT — port từ Banana Cat (DevxBananaCat) và đối chiếu Vxeze, event Prehistoric Island
+--   Settings Volcano  19369-19406  Select Weapon Kill Golem / Select Weapons Fix Lava / Select Method Kill Golem (+ Fix Volcano Safe)
+--   Farming Volcano   19407-19925  Auto Crafting Volcanic Magnet, Auto Find Prehistoric Island, Auto Event Prehistoric Island,
+--                                  Auto Collect Bone, Auto Collect Egg
+--   Hàm phụ           14855-15014 (DetectRockVolcano, DetectGolem, DetectLava, DeleteLava, DetectPositionVolcano, CheckPosnearRock, bảng X),
+--                     9910-9962 (DetectTree, DetectEmberTemplate), 6160 (ClickM1Volcano), 10862 (KillRaidEnemy)
+-- Chưa port (để sau): section "Fully Volcano" và hai công tắc "Ignore ... [ Fully ]" đi kèm.
+-- Chưa port: Webhook Find Prehistoric Island (vxeze), Auto Tween To Prehistoric Island / Auto Fix Volcano (banana chỉ có nhãn "Recovered").
+-- Khác bản gốc:
+--   * Gate Sea 3 như vxeze ("Only works in Sea 3"); bật ngoài Sea 3 thì báo và tự tắt công tắc.
+--   * Bay bằng BnnToTarget; boat dùng lại hàm của tab Sea Event qua bảng PhongSea (CheckBoat, ManageTween, ...).
+--   * Gắn cờ "Ignored" bằng bảng theo dõi riêng, không tạo IntValue trong object của game.
+--   * Bấm skill dùng SkillApi của hub (tab Hold and Select Skill) thay cho CheckCDSkillTransformation + holdskill.
+--   * Điểm ngắm skill đặt qua getgenv().AimPos (hook của SkillApi), không dùng G.Hit/G.Target.
+--   * Kho đồ đọc qua PhongGU.Inventory (tab Get and Upgrade Items).
+--   * Mô tả dưới công tắc hiển thị bằng nhãn nhỏ; chưa lưu cài đặt vào file.
+--   * Các công tắc chạy vòng riêng và cùng gọi BnnToTarget như banana: bật nhiều cái một lúc thì chúng giành nhau vị trí.
+-- Bọc trong do ... end để không ăn thêm biến local của file chính.
+-- =====================================================
+do
+    local Workspace = workspace
+    local RS        = game:GetService("ReplicatedStorage")
+    local SEA3_IDS  = { 7449423635, 100117331123089 }
+
+    local VE = {
+        golemWeapon = "Melee", golemMethod = "Click M1", lavaWeapons = {}, fixSafe = false,
+        craft = false, find = false, event = false, bone = false, egg = false,
+        quest = nil,         -- getgenv().QuestHunterDragon của banana: chữ mô tả quest Dragon Hunter đang chạy
+        gotoSkull = false,   -- biến b của banana: vừa sửa xong đá lửa → bay về Skull
+        safeIdx = 1,         -- biến s của banana: điểm dừng kế tiếp của Fix Volcano Safe
+        ignSpawn = {},       -- spawn part đã ghé mà không thấy mob
+        ignTree = {},        -- cây đã đánh (Ignored của banana)
+        ignEmber = {},       -- EmberTemplate đã nhặt
+        toggles = {},
+    }
+
+    -- Bảng X của banana (14990-15014): độ cao Y của đá lửa → vị trí đứng sửa so với đá
+    local ROCK_OFFSET = {
+        [273] = CFrame.new(40, 0, 0),  [286] = CFrame.new(40, 0, 0),  [246] = CFrame.new(0, -40, 0),
+        [486] = CFrame.new(40, 0, 0),  [364] = CFrame.new(40, 0, 0),  [682] = CFrame.new(0, 0, -40),
+        [490] = CFrame.new(0, 40, 0),  [691] = CFrame.new(40, 0, 0),  [502] = CFrame.new(-40, 0, 0),
+        [256] = CFrame.new(-40, 0, 0), [290] = CFrame.new(0, 40, 0),  [427] = CFrame.new(0, 40, 0),
+        [692] = CFrame.new(0, 0, 40),  [316] = CFrame.new(0, 40, 0),  [481] = CFrame.new(0, 40, 0),
+        [594] = CFrame.new(0, 40, 0),  [649] = CFrame.new(40, 0, 0),  [285] = CFrame.new(0, -40, 0),
+        [250] = CFrame.new(0, 40, 0),  [454] = CFrame.new(-40, 0, 0),
+    }
+
+    -- ---------- Hàm dùng chung ----------
+    local function Notify(text)
+        pcall(function() Window:Notify({ Title = "PhongdzHub", Content = text, Duration = 4 }) end)
+    end
+
+    local warnedAt = {}
+    local function WarnOnce(key, text)
+        if warnedAt[key] and tick() - warnedAt[key] < 15 then return end
+        warnedAt[key] = tick()
+        Notify(text)
+    end
+
+    local function InSea3() return table.find(SEA3_IDS, game.PlaceId) ~= nil end
+    local function Island() return Workspace:FindFirstChild("Map") and Workspace.Map:FindFirstChild("PrehistoricIsland") end
+    local function Hrp()
+        local c = lp.Character
+        return c and c:FindFirstChild("HumanoidRootPart")
+    end
+    local function Dist(pos)
+        local hrp = Hrp()
+        if not hrp or not pos then return math.huge end
+        return (hrp.Position - pos).Magnitude
+    end
+    local function Alive(m)
+        if not m or not m.Parent then return false end
+        local h = m:FindFirstChildWhichIsA("Humanoid")
+        return h ~= nil and h.Health > 0 and m:FindFirstChild("HumanoidRootPart") ~= nil
+    end
+
+    -- CheckCountItem / CheckItemInventory của banana, đọc kho qua PhongGU (xuất từ tab Get and Upgrade Items)
+    local function ItemCount(name)
+        local ok, n = pcall(function() return PhongGU.Inventory()[name] or 0 end)
+        return ok and n or 0
+    end
+    local function FindNpc(name)
+        local ok, npc = pcall(function() return PhongGU.FindNpc(name) end)
+        return ok and npc or nil
+    end
+
+    local function RunLoop(key, interval, fn)
+        if VE.running == nil then VE.running = {} end
+        if not VE[key] or VE.running[key] then return end
+        VE.running[key] = true
+        task.spawn(function()
+            local lastErr
+            while VE[key] and not Window.Destroyed do
+                local ok, err = pcall(fn)
+                if not ok and lastErr ~= tostring(err) then
+                    lastErr = tostring(err)
+                    warn("[Volcano] " .. key .. ": " .. lastErr)
+                end
+                task.wait(interval)
+            end
+            VE.running[key] = nil
+        end)
+    end
+
+    local function TurnOff(key)
+        VE[key] = false
+        pcall(function() VE.toggles[key]:Set(false) end)
+    end
+
+    -- Bật ngoài Sea 3 thì báo và tự tắt công tắc (vxeze: "Only works in Sea 3")
+    local function Gate(key, label)
+        if InSea3() then return true end
+        Notify(label .. ": chỉ chạy ở Sea 3")
+        VE[key] = false
+        task.defer(function() pcall(function() VE.toggles[key]:Set(false) end) end)
+        return false
+    end
+
+    local function StopMoving()
+        if not (VE.craft or VE.find or VE.event or VE.bone or VE.egg) then
+            if PhongSea then pcall(PhongSea.StopAllBoatTweens) end
+            pcall(CancelFlight)
+        end
+    end
+
+    -- ---------- Đánh quái ----------
+    local function Fight(mob, stillOn)
+        repeat
+            task.wait()
+            if not Alive(mob) then break end
+            SizePart(mob)
+            pcall(BringMob, mob)
+            ClickM1(mob)
+            BnnToTarget(mob.HumanoidRootPart.CFrame * CFrame.new(7, 20, 0))
+        until not Alive(mob) or Window.Destroyed or (stillOn and not stillOn())
+    end
+
+    -- Tìm mob theo tên; không có thì bay lên spawn point gần nhất (TeleportSpawnMob). Luôn trả true = đã xử lý nhịp này.
+    local function HuntMob(names, stillOn)
+        local mob = FindNearestMob(names)
+        if mob then
+            Fight(mob, stillOn)
+            return true
+        end
+        local hrp = Hrp()
+        if not hrp then return true end
+        local bestPart, bestDist, total = nil, math.huge, 0
+        for _, name in ipairs(names) do
+            local part, count = FindSpawnPart(name, hrp.Position, VE.ignSpawn)
+            total = total + count
+            if part then
+                local d = (part.Position - hrp.Position).Magnitude
+                if d < bestDist then bestPart, bestDist = part, d end
+            end
+        end
+        if bestPart then
+            if bestDist <= 100 then
+                VE.ignSpawn[bestPart] = true
+                task.wait(0.25)
+            else
+                BnnToTarget(bestPart.CFrame * CFrame.new(0, 60, 0))
+            end
+        elseif total > 0 then
+            VE.ignSpawn = {}
+            task.wait(0.5)
+        else
+            task.wait(1)
+        end
+        return true
+    end
+
+    -- ---------- Skill (AutoUseSkillFixLava / AutoAllSkill) ----------
+    local SKILL_EQUIP_ORDER = { "Melee", "Sword", "Blox Fruit", "Gun" }
+    local SKILL_READY_ORDER = { "Melee", "Sword", "Gun", "Blox Fruit" }
+
+    -- tipSet = { Melee = true, Sword = true, ... }. Vũ khí chưa có khung skill thì equip để game tạo, xong nhịp;
+    -- rồi cầm vũ khí đầu tiên có phím đã chọn đang sẵn sàng và bấm.
+    local function UseSkills(tipSet)
+        local char = lp.Character
+        local hum  = char and char:FindFirstChildOfClass("Humanoid")
+        if not hum or hum.Health <= 0 then return end
+        local main = lp.PlayerGui:FindFirstChild("Main")
+        local skills = main and main:FindFirstChild("Skills")
+        if not skills then return end
+
+        local tools = {}
+        for tip in pairs(tipSet) do tools[tip] = NameWeapon(tip) end
+
+        for _, tip in ipairs(SKILL_EQUIP_ORDER) do
+            local tool = tools[tip]
+            if tool and not skills:FindFirstChild(tool.Name) then
+                pcall(function() hum:EquipTool(tool) end)
+                return
+            end
+        end
+        for _, tip in ipairs(SKILL_READY_ORDER) do
+            local tool = tools[tip]
+            local key = tool and SkillApi.FindReadyKey and SkillApi.FindReadyKey(tool, true)
+            if key then
+                if tool.Parent ~= char then pcall(function() hum:EquipTool(tool) end) end
+                if tool.Parent == char then SkillApi.PressAsync(key, tip) end
+                return
+            end
+        end
+    end
+
+    local ALL_TIPS = { Melee = true, Sword = true, ["Blox Fruit"] = true, Gun = true }
+
+    local function AimAt(cf)
+        local env = getgenv()
+        env.AimPos = cf
+        env.PhongAimUntil = tick() + 0.5
+        pcall(SkillApi.EnsureAimHook)
+    end
+
+    -- ---------- Auto Crafting Volcanic Magnet ----------
+    -- DetectTree (9910-9945): cây của quest "trees" ở khu Waterfall
+    local function DetectTree()
+        local map = Workspace:FindFirstChild("Map")
+        local waterfall = map and map:FindFirstChild("Waterfall")
+        local island = waterfall and waterfall:FindFirstChild("IslandModel")
+        if not island then
+            BnnToTarget(CFrame.new(5251.900390625, 17.18115234375, 453.6025390625))
+            return nil
+        end
+        local function Search(parent)
+            for _, c in ipairs(parent:GetChildren()) do
+                if c:IsA("Model") and not VE.ignTree[c] and c.Name == "Tree"
+                    and not c:GetAttribute("AlreadyDestroyedClient")
+                    and c:FindFirstChild("Group")
+                    and (c.Group:FindFirstChild("Meshes/bambootree") or c.Group:FindFirstChild("Meshes/plant1_Icosphere"))
+                    and not Workspace:FindFirstChild("EmberTemplate") then
+                    return c
+                end
+                local found = Search(c)
+                if found then return found end
+            end
+            return nil
+        end
+        local tree = Search(island)
+        if not tree then VE.ignTree = {} end -- hết cây chưa đánh → xoá cờ Ignored như banana
+        return tree
+    end
+
+    -- DetectEmberTemplate (9950-9961)
+    local function DetectEmber()
+        for _, o in ipairs(Workspace:GetChildren()) do
+            if o.Name == "EmberTemplate" and not VE.ignEmber[o] and o:FindFirstChild("Part") and o.Part.Position.Y > -100 then
+                return o
+            end
+        end
+        return nil
+    end
+
+    local function DragonHunterStep()
+        local npc = FindNpc("Dragon Hunter")
+        if not npc then
+            WarnOnce("noDragonHunter", "Không thấy NPC Dragon Hunter")
+            task.wait(1)
+            return
+        end
+        if not VE.quest then
+            if Dist(npc.HumanoidRootPart.Position) > 8 then
+                BnnToTarget(npc.HumanoidRootPart.CFrame * CFrame.new(0, 4, 4))
+            else
+                local rf = RS.Modules.Net:WaitForChild("RF/DragonHunter")
+                local check = rf:InvokeServer({ Context = "Check" })
+                if not check or not check.Text then
+                    local req = rf:InvokeServer({ Context = "RequestQuest" })
+                    VE.quest = req and req.Text or nil
+                else
+                    VE.quest = check.Text
+                end
+            end
+            return
+        end
+
+        local ember = DetectEmber()
+        if ember then
+            VE.ignEmber[ember] = true
+            repeat
+                task.wait()
+                BnnToTarget(ember.Part.CFrame)
+            until not ember or not ember.Parent or not VE.craft or Window.Destroyed
+            return
+        end
+
+        local quest = VE.quest
+        if string.find(quest, "Hydra Enforcers") then
+            HuntMob({ "Hydra Enforcer" }, function() return VE.craft end)
+        elseif string.find(quest, "Venomous Assailants") then
+            HuntMob({ "Venomous Assailant" }, function() return VE.craft end)
+        elseif string.find(quest, "trees") then
+            local tree = DetectTree()
+            if tree then
+                VE.ignTree[tree] = true
+                local started = tick()
+                repeat
+                    task.wait()
+                    local pivot = tree.WorldPivot
+                    if Dist(pivot.Position) < 50 then UseSkills(ALL_TIPS) end
+                    if tree:FindFirstChild("Meshes/plant1_Icosphere", true) then
+                        BnnToTarget(pivot)
+                        AimAt(pivot)
+                    else
+                        BnnToTarget(CFrame.new((pivot * CFrame.new(5, -20, 0)).Position))
+                        AimAt(CFrame.new((pivot * CFrame.new(0, -20, 0)).Position))
+                    end
+                until not tree.Parent or not VE.craft or Window.Destroyed
+                    or tree:GetAttribute("AlreadyDestroyedClient") or tick() - started >= 15
+            end
+        end
+    end
+
+    local function CraftStep()
+        if ItemCount("Volcanic Magnet") > 0 then
+            Notify("Done Craft Volcanic Magnet")
+            TurnOff("craft")
+            return
+        end
+        if ItemCount("Scrap Metal") < 10 then
+            HuntMob({ "Jungle Pirate" }, function() return VE.craft end)
+        elseif ItemCount("Blaze Ember") < 15 then
+            DragonHunterStep()
+        else
+            pcall(function()
+                RS.Modules.Net:FindFirstChild("RF/Craft"):InvokeServer("Craft", "Volcanic Magnet", 1, {})
+            end)
+            task.wait(2)
+        end
+    end
+
+    -- Quest Dragon Hunter xong thì game báo "Head back to the Dojo..." → xoá quest đang nhớ (banana 9889-9898)
+    task.spawn(function()
+        pcall(function()
+            local notes = lp.PlayerGui:WaitForChild("Notifications", 30)
+            if not notes then return end
+            notes.ChildAdded:Connect(function(child)
+                if child.Name ~= "NotificationTemplate" then return end
+                local label = child:WaitForChild("TranslateMe", 5)
+                if label and label.Text == "Head back to the Dojo to complete more tasks." then
+                    VE.quest = nil
+                end
+            end)
+        end)
+    end)
+
+    -- ---------- Auto Find Prehistoric Island ----------
+    local function FindStep()
+        local S = PhongSea
+        if not S then
+            WarnOnce("noSea", "Auto Find cần tab Sea Event (hàm thuyền) nhưng chưa nạp được")
+            task.wait(1)
+            return
+        end
+
+        if Island() or IsRaidTimerVisible() then
+            S.StopAllBoatTweens()
+            Notify("Prehistoric Island Spawned")
+            TurnOff("find")
+            task.wait(5)
+            return
+        end
+
+        local boat = S.CheckBoat()
+        local hrp  = Hrp()
+        local hum  = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
+        if not hrp or not hum then return end
+
+        if not boat or lp:DistanceFromCharacter(boat.VehicleSeat.Position) >= 4000 then
+            if (S.TIKI_SPOT.Position - hrp.Position).Magnitude > 8 then
+                if (S.TIKI_SPOT.Position - hrp.Position).Magnitude > 1000 and lp.Data.LastSpawnPoint.Value == "Tiki" then
+                    hum.Health = 0
+                    return
+                end
+                S.Fly(S.TIKI_SPOT)
+            else
+                pcall(function() CommF:InvokeServer("BuyBoat", "PirateBrigade") end)
+                task.wait(3)
+            end
+        elseif hum.Sit then
+            local SE = S.SE
+            local farTarget  = CFrame.new(-118834.515625, 160, -78.9505844116211) * CFrame.new(0, 0, 99999999)
+            local backTarget = CFrame.new(-32975.9921875, 160, 25963.7109375)
+            local goingBack = SE.backOver10km and S.DistanceToNearestIsland() >= 12000
+            repeat
+                task.wait(0.5)
+                S.SetBoatNoclip(boat, true)
+                if SE.backOver10km then
+                    local d = S.DistanceToNearestIsland()
+                    if d >= 10000 then goingBack = true elseif d <= 4800 then goingBack = false end
+                    if goingBack then S.ManageTween(boat.VehicleSeat, backTarget, SE.tweenSpeed, "TweenBoatBack") end
+                end
+                if not goingBack or not SE.backOver10km then
+                    S.ManageTween(boat.VehicleSeat, farTarget, SE.tweenSpeed, "TweenBoat")
+                end
+            until not VE.find or not S.IsSitting() or Island() or Window.Destroyed
+            S.StopAllBoatTweens()
+        else
+            S.StopAllBoatTweens()
+            S.Fly(boat.VehicleSeat.CFrame)
+        end
+    end
+
+    -- ---------- Auto Event Prehistoric Island ----------
+    local function DetectLava(isl)
+        for _, d in ipairs(isl:GetDescendants()) do
+            if d.Name == "TouchInterest" and d.Parent.Name ~= "TrialTeleport" then return true end
+        end
+        return false
+    end
+
+    local function DetectGolem()
+        local enemies = Workspace:FindFirstChild("Enemies")
+        if not enemies then return nil end
+        for _, m in ipairs(enemies:GetChildren()) do
+            if m.Name == "Lava Golem" and Alive(m) and lp:DistanceFromCharacter(m.HumanoidRootPart.Position) <= 1500 then
+                return m
+            end
+        end
+        return nil
+    end
+
+    local function SpecsOn(rock)
+        local ok, on = pcall(function() return rock.VFXLayer.Specs.Enabled end)
+        return ok and on == true
+    end
+
+    -- DetectRockVolcano: đá lửa đang cháy gần nhất
+    local function DetectRock(isl)
+        local rocks = isl.Core:FindFirstChild("VolcanoRocks")
+        if not rocks then return nil end
+        local best, bestDist = nil, math.huge
+        for _, r in ipairs(rocks:GetChildren()) do
+            if r.Name == "Rock" and SpecsOn(r) then
+                local d = lp:DistanceFromCharacter(r.WorldPivot.Position)
+                if d < bestDist then best, bestDist = r, d end
+            end
+        end
+        return best
+    end
+
+    -- DetectPositionVolcano (14945-14972): 7 điểm dừng quanh núi, nhận ra bằng MeshId + độ cao Y
+    local VOLCANO_POINTS = {
+        { id = "rbxassetid://87519803677536",  y = 293, slot = 2 },
+        { id = "rbxassetid://9664674474",      y = 234, slot = 3 },
+        { id = "rbxassetid://14130842310",     y = 266, slot = 4 },
+        { id = "rbxassetid://15672470777",     y = 86,  slot = 5 },
+        { id = "rbxassetid://5159878936",      y = 261, slot = 6 },
+        { id = "rbxassetid://138849514693209", y = 242, slot = 7 },
+        { id = "rbxassetid://87519803677536",  y = 279, slot = 8 },
+    }
+    local function DetectPositionVolcano(isl)
+        local pts = { isl.Core.PrehistoricRelic.Skull.Position }
+        for _, d in ipairs(isl:GetDescendants()) do
+            if d:IsA("MeshPart") then
+                local fy = math.floor(d.Position.Y)
+                for _, p in ipairs(VOLCANO_POINTS) do
+                    if d.MeshId == p.id and fy == p.y then pts[p.slot] = d.Position end
+                end
+            end
+        end
+        return pts
+    end
+
+    -- CheckPosnearRock (14975-14988): điểm gần nhất theo mặt phẳng XZ → (điểm, chỉ số)
+    local function NearestPoint(pts, pos)
+        local best, bestIdx, bestDist = nil, 0, math.huge
+        for i, p in pairs(pts) do
+            local d = (Vector3.new(pos.X, 0, pos.Z) - Vector3.new(p.X, 0, p.Z)).Magnitude
+            if d < bestDist then best, bestIdx, bestDist = p, i, d end
+        end
+        return best, bestIdx
+    end
+
+    local function ClickVolcano(mob, wide)
+        if not Alive(mob) then return end
+        local tip  = VE.golemWeapon or "Melee"
+        local char = lp.Character
+        local hum  = char and char:FindFirstChildOfClass("Humanoid")
+        local tool = NameWeapon(tip)
+        if tool and hum and tool.Parent ~= char then pcall(function() hum:EquipTool(tool) end) end
+        if tip == "Blox Fruit" and UseFruitM1(mob) then return end
+        AttackFunction(wide and 80 or 30)
+    end
+
+    local function KillGolem(golem)
+        repeat
+            task.wait()
+            if not Alive(golem) then break end
+            BnnToTarget(golem.HumanoidRootPart.CFrame * CFrame.new(0, 20, 7))
+            if VE.golemMethod == "Instant Kill [ Risk and can bug no die mob ]" then
+                if lp:DistanceFromCharacter(golem.HumanoidRootPart.Position) < 50 then
+                    local enemies = Workspace:FindFirstChild("Enemies")
+                    for _, m in ipairs(enemies and enemies:GetChildren() or {}) do
+                        if Alive(m) then
+                            local h = m:FindFirstChildOfClass("Humanoid")
+                            if h then h:ChangeState(Enum.HumanoidStateType.Dead) end
+                        end
+                    end
+                end
+            else
+                ClickVolcano(golem)
+            end
+            -- Kill Aura Only Volcano + Time Delay Kill (tab Setting Farm, cờ nằm ở getgenv().PhongSF)
+            local SF, env = getgenv().PhongSF, getgenv()
+            if SF and SF.killAuraOnlyRaid and not env.KillMobRaid then
+                env.KillMobRaid = true
+                local h = golem:FindFirstChildOfClass("Humanoid")
+                if h then h:ChangeState(Enum.HumanoidStateType.Dead) end
+                task.delay(tonumber(SF.delayKill) or 5, function() env.KillMobRaid = false end)
+            end
+        until not Alive(golem) or not VE.event or Window.Destroyed
+    end
+
+    local function FixRock(rock)
+        local offset = ROCK_OFFSET[math.floor(rock.WorldPivot.Position.Y)] or CFrame.new(40, 0, 0)
+        repeat
+            task.wait()
+            local stand = rock.WorldPivot * offset
+            if lp:DistanceFromCharacter(stand.Position) > 8 then BnnToTarget(stand) end
+            if lp:DistanceFromCharacter(rock.WorldPivot.Position) < 100 then UseSkills(VE.lavaWeapons) end
+            AimAt(rock.WorldPivot)
+        until not rock.Parent or not VE.event or not SpecsOn(rock) or DetectGolem() or Window.Destroyed
+        if not DetectGolem() then VE.gotoSkull = true end
+    end
+
+    local function EventStep()
+        local isl = Island()
+        if not isl then return end
+        local core = isl:FindFirstChild("Core")
+        if not core then return end
+
+        if lp:GetAttribute("CurrentLocation") ~= "Prehistoric Island" then
+            local npc = FindNpc("Fossil Expert")
+            if npc then
+                BnnToTarget(npc.HumanoidRootPart.CFrame)
+                return
+            end
+        end
+
+        if DetectLava(isl) then
+            for _, d in ipairs(isl:GetDescendants()) do
+                if d.Name == "TouchInterest" and d.Parent.Name ~= "TrialTeleport" then d:Destroy() end
+            end
+        end
+        local lava = core:FindFirstChild("InteriorLava")
+        if lava and #lava:GetChildren() > 0 then
+            for _, c in ipairs(lava:GetChildren()) do c:Destroy() end
+        end
+
+        if not IsRaidTimerVisible() then
+            local prompt = core:FindFirstChild("ActivationPrompt")
+            if prompt and prompt:FindFirstChild("ProximityPrompt") then
+                BnnToTarget(prompt.CFrame)
+                if lp:DistanceFromCharacter(prompt.Position) < 8 then
+                    if fireproximityprompt then
+                        pcall(fireproximityprompt, prompt.ProximityPrompt, 1)
+                    else
+                        WarnOnce("noPrompt", "Executor thiếu fireproximityprompt, không kích hoạt được event")
+                    end
+                    task.wait(3)
+                end
+                return
+            elseif not prompt and not core:FindFirstChild("FossilExpertSpawn") then
+                local npc = FindNpc("Fossil Expert")
+                if npc then
+                    BnnToTarget(npc.HumanoidRootPart.CFrame)
+                    return
+                end
+            end
+            return
+        end
+
+        -- Event đang chạy
+        if VE.gotoSkull then
+            local skull = core.PrehistoricRelic.Skull
+            repeat
+                task.wait()
+                BnnToTarget(skull.CFrame)
+            until lp:DistanceFromCharacter(skull.Position) <= 200 or DetectGolem() or DetectRock(isl)
+                or not VE.event or Window.Destroyed
+            VE.gotoSkull = false
+            return
+        end
+
+        local golem = DetectGolem()
+        if golem then KillGolem(golem) end
+
+        local rock = DetectRock(isl)
+        if not rock then return end
+
+        if VE.fixSafe then
+            local pts = DetectPositionVolcano(isl)
+            local hrp = Hrp()
+            if not hrp then return end
+            local _, myIdx = NearestPoint(pts, hrp.Position)
+            local rockPt = NearestPoint(pts, rock.WorldPivot.Position)
+            if rockPt and lp:DistanceFromCharacter(rockPt) >= 400 then
+                VE.safeIdx = myIdx + 1
+                if myIdx >= 7 then VE.safeIdx = 1 end
+                local nextPt = pts[VE.safeIdx] or pts[1]
+                BnnToTarget(CFrame.new(nextPt))
+                return
+            end
+            FixRock(rock)
+            task.wait(1)
+        else
+            FixRock(rock)
+        end
+    end
+
+    -- ---------- Auto Collect Bone / Egg ----------
+    local function BoneStep()
+        local bone = DetectBone()
+        if bone and not IsRaidTimerVisible() then
+            local cf = bone:IsA("BasePart") and bone.CFrame or (bone:IsA("Model") and bone:GetPivot())
+            if cf then BnnToTarget(cf) end
+        end
+    end
+
+    local function DetectDragonEgg()
+        local isl = Island()
+        local folder = isl and isl:FindFirstChild("Core") and isl.Core:FindFirstChild("SpawnedDragonEggs")
+        if not folder then return nil end
+        for _, e in ipairs(folder:GetChildren()) do
+            if e.Name == "DragonEgg" and e:FindFirstChild("Molten") and e.Molten:FindFirstChild("ProximityPrompt") then
+                return e
+            end
+        end
+        return nil
+    end
+
+    local function EggStep()
+        local egg = DetectDragonEgg()
+        if not egg then return end
+        if DetectBone() and VE.bone then return end -- nhặt xương trước
+        BnnToTarget(egg.Molten.CFrame)
+        if lp:DistanceFromCharacter(egg.Molten.Position) < 8 and fireproximityprompt then
+            pcall(fireproximityprompt, egg.Molten.ProximityPrompt)
+        end
+    end
+
+    -- ---------- Giao diện ----------
+    local function AddToggle(section, key, name, desc, onStart)
+        local ctl = section:CreateToggle({
+            Name = name, Default = false,
+            Callback = function(on)
+                VE[key] = on == true
+                if VE[key] then
+                    if onStart and onStart() == false then return end
+                else
+                    StopMoving()
+                end
+            end,
+        })
+        if desc then section:CreateLabel({ Name = "   " .. desc }) end
+        VE.toggles[key] = ctl
+        return ctl
+    end
+
+    local SettingSection = VolcanoTab:CreateSection("Settings Volcano")
+
+    SettingSection:CreateSelectionBox({
+        Name = "Select Weapon Kill Golem", Options = { "Melee", "Sword", "Blox Fruit" },
+        Default = "Melee", Placeholder = "Select Weapon Kill Golem", Height = 110,
+        Callback = function(o) if o then VE.golemWeapon = o end end,
+    })
+
+    -- Hộp chọn nhiều; thư viện cũ không có thì rơi về các công tắc riêng
+    local lavaOptions = { "Melee", "Sword", "Blox Fruit", "Gun" }
+    if type(SettingSection.CreateMultiSelectionBox) == "function" then
+        SettingSection:CreateMultiSelectionBox({
+            Name = "Select Weapons Fix Lava", Options = lavaOptions, Height = 150,
+            Callback = function(list)
+                local set = {}
+                for _, o in ipairs(list) do set[o] = true end
+                VE.lavaWeapons = set
+            end,
+        })
+    else
+        for _, o in ipairs(lavaOptions) do
+            SettingSection:CreateToggle({
+                Name = "Select Weapons Fix Lava: " .. o, Default = false,
+                Callback = function(on) VE.lavaWeapons[o] = on == true or nil end,
+            })
+        end
+    end
+
+    SettingSection:CreateSelectionBox({
+        Name = "Select Method Kill Golem",
+        Options = { "Click M1", "Instant Kill [ Risk and can bug no die mob ]" },
+        Default = "Click M1", Placeholder = "Select Method Kill Golem", Height = 90,
+        Callback = function(o) if o then VE.golemMethod = o end end,
+    })
+
+    SettingSection:CreateToggle({
+        Name = "Fix Volcano Safe", Default = false,
+        Callback = function(on) VE.fixSafe = on == true end,
+    })
+
+    local FarmSection = VolcanoTab:CreateSection("Farming Volcano")
+
+    AddToggle(FarmSection, "craft", "Auto Crafting Volcanic Magnet", nil, function()
+        if not Gate("craft", "Auto Crafting Volcanic Magnet") then return false end
+        RunLoop("craft", 0.1, CraftStep)
+    end)
+
+    AddToggle(FarmSection, "find", "Auto Find Prehistoric Island", nil, function()
+        if not Gate("find", "Auto Find Prehistoric Island") then return false end
+        RunLoop("find", 0.1, FindStep)
+    end)
+
+    AddToggle(FarmSection, "event", "Auto Event Prehistoric Island",
+        "auto Start Event and Auto kill golem, Auto Fix Volcano", function()
+        if not Gate("event", "Auto Event Prehistoric Island") then return false end
+        if not next(VE.lavaWeapons) then
+            Notify("Chưa chọn Select Weapons Fix Lava, sẽ không dùng skill sửa đá lửa")
+        end
+        pcall(SkillApi.EnsureAimHook)
+        RunLoop("event", 0.1, EventStep)
+    end)
+
+    AddToggle(FarmSection, "bone", "Auto Collect Bone", nil, function()
+        RunLoop("bone", 0.03, BoneStep)
+    end)
+
+    AddToggle(FarmSection, "egg", "Auto Collect Egg", nil, function()
+        RunLoop("egg", 0.03, EggStep)
+    end)
 end
 
 
@@ -9519,6 +10252,7 @@ do
         cdkHop = {},      -- Select Method Hop CDK1: [tên lựa chọn] = true
         lastErr = {}, loops = {}, lastHop = 0, triedJobs = {}, inv = nil, invAt = 0,
     }
+    PhongGU = GU -- xuất cho tab Volcano Event (Inventory, FindNpc)
 
     function GU.Notify(text)
         pcall(function() Window:Notify({ Title = "PhongdzHub", Content = text, Duration = 4 }) end)
