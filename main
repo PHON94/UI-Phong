@@ -57,13 +57,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-    OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {2, 1, 2, 2, 2, 2},
-    TabBatchDelay       = 10,
-    TabRevealStagger    = 10,
 })
 
 -- =====================================================
@@ -6266,6 +6259,67 @@ do
             end
         end,
     })
+
+    -- ---------- Walk On Water (banana 20855-20893) ----------
+    -- Tấm ván tàng hình dưới chân ở độ cao -5, chỉ rắn khi nhân vật cao độ Y trong khoảng -120 đến 0 và không đang ngồi
+    -- (ngồi thuyền thì tắt va chạm). Banana mặc định bật. Khác bản gốc: ván rộng 2048 studs bám theo người chơi
+    -- thay vì kích thước vô hạn, và vòng lặp đọc cờ của công tắc này thay vì bảng Settings.
+    do
+        local WW = { on = false, thread = false, platform = nil }
+
+        local function StopPlatform()
+            if WW.platform then pcall(function() WW.platform:Destroy() end) WW.platform = nil end
+        end
+
+        local function StartWalkOnWater()
+            if WW.thread then return end
+            WW.thread = true
+            task.spawn(function()
+                while WW.on and not Window.Destroyed do
+                    pcall(function()
+                        local char = lp.Character
+                        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                        local hum = char and char:FindFirstChildOfClass("Humanoid")
+                        if not hrp or not hum then return end
+                        if not WW.platform or not WW.platform.Parent then
+                            local old = workspace:FindFirstChild("WaterWalk")
+                            if old then old:Destroy() end
+                            local part = Instance.new("Part")
+                            part.Name = "WaterWalk"
+                            part.Size = Vector3.new(2048, 1, 2048)
+                            part.Transparency = 1
+                            part.Anchored = true
+                            part.CanCollide = false
+                            part.Parent = workspace
+                            WW.platform = part
+                        end
+                        local y = hrp.Position.Y
+                        if hum.Sit or y > 0 or y < -120 then
+                            WW.platform.CanCollide = false
+                            return
+                        end
+                        WW.platform.CanCollide = true
+                        WW.platform.Position = Vector3.new(hrp.Position.X, -5, hrp.Position.Z)
+                    end)
+                    task.wait()
+                end
+                WW.thread = false
+                if not WW.on then StopPlatform() end
+            end)
+        end
+
+        PlayerSection:CreateToggle({
+            Name     = "Walk On Water",
+            Default  = true,
+            Callback = function(enabled)
+                WW.on = enabled == true
+                if WW.on then StartWalkOnWater() else StopPlatform() end
+            end,
+        })
+        -- Default = true không gọi callback lúc tạo, nên bật vòng lặp ngay như banana
+        WW.on = true
+        StartWalkOnWater()
+    end
 
     -- ---------- Teleport (4704-4727 + vòng 2549-2590 của khối toTarget) ----------
     local function LoadedNpc(name)
