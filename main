@@ -57,13 +57,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-            OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {2, 1, 2, 2, 2, 2},
-    TabBatchDelay       = 10,
-    TabRevealStagger    = 10,
 })
 
 -- =====================================================
@@ -12853,8 +12846,35 @@ function GU.B_QuestEvil5()
     end
 end
 
+-- Chẩn đoán (không có trong banana): hiện câu trả lời của server cho CDKQuest StartTrial, 10 giây một lần.
+-- Banana vứt câu trả lời này đi nên không biết server từ chối vì lý do gì.
+function GU.A_TrialReply(side, reply)
+    local text
+    if type(reply) == "table" then
+        local ok, json = pcall(function() return game:GetService("HttpService"):JSONEncode(reply) end)
+        text = ok and json or "table"
+    else
+        text = typeof(reply) .. " " .. tostring(reply)
+    end
+    GU.A_NotifyOnce("cdkTrial" .. side, "CDK StartTrial " .. side .. " -> " .. string.sub(text, 1, 120), 10)
+end
+
 function GU.CdkStep()
     local stillOn = function() return GU.on.cdk end
+    -- Từ vxeze (28193-28203): đã có Cursed Dual Katana thì dừng và tắt công tắc
+    if GU.HasItem("Cursed Dual Katana") then
+        GU.A_NotifyOnce("cdkOwned", "Auto CDK: mày đã có Cursed Dual Katana", 10)
+        GU.on.cdk = false
+        pcall(function() GU.cdkToggle:Set(false) end)
+        return
+    end
+    -- Từ vxeze (28340-28343): chỉ chạy ở Sea 3
+    if not table.find({ 7449423635, 100117331123089 }, game.PlaceId) then
+        GU.A_NotifyOnce("cdkSea", "Auto CDK: chỉ chạy ở Sea 3", 10)
+        GU.on.cdk = false
+        pcall(function() GU.cdkToggle:Set(false) end)
+        return
+    end
     if not GU.HasItem("Tushita") or not GU.HasItem("Yama") then
         GU.Notify("Get Tushita and Yama")
         task.wait(5)
@@ -12944,12 +12964,12 @@ function GU.CdkStep()
             .. (handled and " (có bước làm)" or " (chưa có bước làm, chỉ gửi StartTrial)"), 10)
     end
     if good ~= 4 and good ~= -2 then
-        CommF:InvokeServer("CDKQuest", "StartTrial", "Good")
+        GU.A_TrialReply("Good", CommF:InvokeServer("CDKQuest", "StartTrial", "Good"))
         if good == -3 then GU.B_QuestGood3()
         elseif good == -4 then GU.B_QuestGood4()
         elseif good == -5 then GU.B_QuestGood5() end
     else
-        CommF:InvokeServer("CDKQuest", "StartTrial", "Evil")
+        GU.A_TrialReply("Evil", CommF:InvokeServer("CDKQuest", "StartTrial", "Evil"))
         if evil == -3 then
             GU.B_QuestEvil3()
         elseif evil == -4 then
@@ -13945,8 +13965,9 @@ function GU.UpgradeGunStep() GU.D_AutoUpgrade("Gun") end
     -- GIAO DIỆN — đúng thứ tự trang "Get and Upgrade Items" của banana (17328-19360)
     -- =====================================================
     local function AddToggle(section, name, desc, callback)
-        section:CreateToggle({ Name = name, Desc = desc, Default = false, Callback = callback })
+        local ctl = section:CreateToggle({ Name = name, Desc = desc, Default = false, Callback = callback })
         if desc then section:CreateLabel({ Name = "   " .. desc }) end
+        return ctl
     end
     local function Run(key, interval, step)
         return function(on) GU.Loop(key, on, interval, step) end
@@ -13996,7 +14017,7 @@ function GU.UpgradeGunStep() GU.D_AutoUpgrade("Gun") end
         end
     end
 
-    AddToggle(GetItemsSection, "Auto CDK", nil, Run("cdk", 0.1, GU.CdkStep))
+    GU.cdkToggle = AddToggle(GetItemsSection, "Auto CDK", nil, Run("cdk", 0.1, GU.CdkStep))
     AddToggle(GetItemsSection, "Auto Yama", nil, Run("yama", 0.1, GU.YamaStep))
     AddToggle(GetItemsSection, "Auto Tushita", nil, Run("tushita", 0.03, GU.TushitaStep))
     AddToggle(GetItemsSection, "Auto TTK", nil, Run("ttk", 0.1, GU.TtkStep))
