@@ -57,13 +57,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-   OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {2, 1, 2, 2, 2, 2},
-    TabBatchDelay       = 10,
-    TabRevealStagger    = 10,
 })
 
 -- =====================================================
@@ -12724,34 +12717,47 @@ function GU.B_FarmHaunted(key)
 end
 
 -- ===== CDK =====
--- Docks Legend (Good -3), theo tushita_cdk.lua dòng 69-88: bay tới 3 điểm Luxury Boat Dealer, mỗi điểm gọi BoatQuest "Check"
--- rồi BoatQuest. Bản banana dịch chuyển thẳng tới mọi dealer trong dữ liệu NPC, không đứng ở đảo thật nên không tiến triển.
-function GU.B_QuestGood3()
-    local spots = {
-        CFrame.new(-4602.5107421875, 16.446542739868164, -2880.998046875),
-        CFrame.new(4001.185302734375, 10.089399337768555, -2654.86328125),
-        CFrame.new(-9530.763671875, 7.245208740234375, -8375.5087890625),
-    }
-    local function GoodValue()
-        local ok, prog = pcall(function() return CommF:InvokeServer("CDKQuest", "Progress", "Good") end)
-        return ok and type(prog) == "table" and tonumber(prog.Good) or nil
+-- Docks Legend (Good -3), theo tushita_cdk (bản 2) hàm stageBoat: bay tới từng điểm trong 3 điểm tới khi cách <= 10 studs,
+-- tìm NPC có tên chứa "Boat Dealer" (Luxury, Marines...) gần điểm đó nhất, đợi 0,7s, gọi BoatQuest "Check", đợi 0,5s,
+-- gọi BoatQuest xác nhận, đợi 1s rồi sang điểm tiếp. Khác file: thêm giới hạn 90 giây mỗi điểm để không treo mãi.
+local BOAT_POINTS = {
+    CFrame.new(-4602.5107421875, 16.446542739868164, -2880.998046875),
+    CFrame.new(4001.185302734375, 10.089399337768555, -2654.86328125),
+    CFrame.new(-9530.763671875, 7.245208740234375, -8375.5087890625),
+}
+local function FindBoatDealer(cf)
+    local best, bestD
+    local npcs = workspace:FindFirstChild("NPCs")
+    if not npcs then return nil end
+    for _, n in ipairs(npcs:GetChildren()) do
+        if string.find(n.Name, "Boat Dealer", 1, true) then
+            local d = (n:GetPivot().Position - cf.Position).Magnitude
+            if not bestD or d < bestD then best, bestD = n, d end
+        end
     end
-    for i, cf in ipairs(spots) do
+    return best
+end
+function GU.B_QuestGood3()
+    for i, cf in ipairs(BOAT_POINTS) do
         local t0 = tick()
         repeat
             task.wait()
             pcall(GU.EquipByName, "Tushita")
             BnnToTarget(cf)
-        until GU.Dist(cf.Position) <= 3 or not GU.on.cdk or Window.Destroyed or tick() - t0 > 90 or GoodValue() == 1
-        if not GU.on.cdk or Window.Destroyed or GoodValue() == 1 then return end
+        until GU.Dist(cf.Position) <= 10 or not GU.on.cdk or Window.Destroyed or tick() - t0 > 90
+        if not GU.on.cdk or Window.Destroyed then return end
         if GU.Dist(cf.Position) <= 10 then
+            local npc = FindBoatDealer(cf)
             task.wait(0.7)
-            local npc = GU.FindNpc("Luxury Boat Dealer")
-            local r1 = CommF:InvokeServer("CDKQuest", "BoatQuest", npc, "Check")
-            task.wait(0.5)
-            local r2 = CommF:InvokeServer("CDKQuest", "BoatQuest", npc)
-            GU.A_NotifyOnce("cdkBoat" .. i, "CDK Docks Legend điểm " .. i .. ": dealer=" .. tostring(npc and npc.Name)
-                .. " Check=" .. tostring(r1) .. " Quest=" .. tostring(r2), 8)
+            if npc then
+                local r1 = CommF:InvokeServer("CDKQuest", "BoatQuest", npc, "Check")
+                task.wait(0.5)
+                local r2 = CommF:InvokeServer("CDKQuest", "BoatQuest", npc)
+                GU.A_NotifyOnce("cdkBoat" .. i, "CDK Docks Legend điểm " .. i .. ": dealer=" .. npc.Name
+                    .. " Check=" .. tostring(r1) .. " Quest=" .. tostring(r2), 8)
+            else
+                GU.A_NotifyOnce("cdkBoatNone" .. i, "CDK Docks Legend: không thấy NPC Boat Dealer gần điểm " .. i, 8)
+            end
         else
             GU.A_NotifyOnce("cdkBoatFar", "CDK Docks Legend: chưa tới được điểm " .. i .. ", thử lại", 8)
         end
