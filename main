@@ -57,13 +57,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-                OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {2, 1, 2, 2, 2, 2},
-    TabBatchDelay       = 10,
-    TabRevealStagger    = 10,
 })
 
 -- =====================================================
@@ -12663,19 +12656,38 @@ function GU.B_FarmHaunted(key)
 end
 
 -- ===== CDK =====
+-- Docks Legend (Good -3), theo tushita_cdk.lua dòng 69-88: bay tới 3 điểm Luxury Boat Dealer, mỗi điểm gọi BoatQuest "Check"
+-- rồi BoatQuest. Bản banana dịch chuyển thẳng tới mọi dealer trong dữ liệu NPC, không đứng ở đảo thật nên không tiến triển.
 function GU.B_QuestGood3()
-    local list = {}
-    for _, folder in ipairs({ workspace:FindFirstChild("NPCs"), ReplicatedStorage:FindFirstChild("NPCs") }) do
-        if folder then
-            for _, n in ipairs(folder:GetChildren()) do table.insert(list, n) end
-        end
+    local spots = {
+        CFrame.new(-4602.5107421875, 16.446542739868164, -2880.998046875),
+        CFrame.new(4001.185302734375, 10.089399337768555, -2654.86328125),
+        CFrame.new(-9530.763671875, 7.245208740234375, -8375.5087890625),
+    }
+    local function GoodValue()
+        local ok, prog = pcall(function() return CommF:InvokeServer("CDKQuest", "Progress", "Good") end)
+        return ok and type(prog) == "table" and tonumber(prog.Good) or nil
     end
-    for _, npc in ipairs(list) do
-        if npc.Name:match("Luxury Boat Dealer") and npc:FindFirstChild("HumanoidRootPart") then
-            local hrp = GU.Hrp()
-            if hrp then hrp.CFrame = npc.HumanoidRootPart.CFrame end
-            CommF:InvokeServer("CDKQuest", "BoatQuest", npc)
+    for i, cf in ipairs(spots) do
+        local t0 = tick()
+        repeat
+            task.wait()
+            pcall(GU.EquipByName, "Tushita")
+            BnnToTarget(cf)
+        until GU.Dist(cf.Position) <= 3 or not GU.on.cdk or Window.Destroyed or tick() - t0 > 90 or GoodValue() == 1
+        if not GU.on.cdk or Window.Destroyed or GoodValue() == 1 then return end
+        if GU.Dist(cf.Position) <= 10 then
+            task.wait(0.7)
+            local npc = GU.FindNpc("Luxury Boat Dealer")
+            local r1 = CommF:InvokeServer("CDKQuest", "BoatQuest", npc, "Check")
+            task.wait(0.5)
+            local r2 = CommF:InvokeServer("CDKQuest", "BoatQuest", npc)
+            GU.A_NotifyOnce("cdkBoat" .. i, "CDK Docks Legend điểm " .. i .. ": dealer=" .. tostring(npc and npc.Name)
+                .. " Check=" .. tostring(r1) .. " Quest=" .. tostring(r2), 8)
+        else
+            GU.A_NotifyOnce("cdkBoatFar", "CDK Docks Legend: chưa tới được điểm " .. i .. ", thử lại", 8)
         end
+        task.wait(1)
     end
 end
 
@@ -12769,28 +12781,17 @@ function GU.B_QuestGood5()
     end
 end
 
+-- Pain and Suffering (Evil -3), theo yama_cdk.lua dòng 76-85: đứng lên người Forest Pirate để bị đánh, chưa có thì bay tới chỗ nó.
+-- Bản banana dùng Marine Commodore. Cầm Yama vì wiki ghi trial chỉ tiến khi cầm đúng kiếm của scroll.
 function GU.B_QuestEvil3()
-    local target
+    pcall(GU.EquipByName, "Yama")
     local enemies = workspace:FindFirstChild("Enemies")
-    if enemies then
-        for _, m in ipairs(enemies:GetChildren()) do
-            if m:IsA("Model") and m.Name == "Marine Commodore" and m:FindFirstChild("HumanoidRootPart")
-                and m:FindFirstChild("Humanoid") and m.Humanoid.Health > 0 then
-                target = m
-            end
-        end
-    end
-    if not target then
-        local part = GU.SpawnFor("Marine Commodore")
-        if part then BnnToTarget(part.CFrame * CFrame.new(0, 60, 0)) end
+    local pirate = enemies and enemies:FindFirstChild("Forest Pirate")
+    local hrp = pirate and pirate:FindFirstChild("HumanoidRootPart")
+    if hrp then
+        BnnToTarget(hrp.CFrame)
     else
-        repeat
-            task.wait()
-            if target.Parent and target:FindFirstChild("HumanoidRootPart") then
-                BnnToTarget(target.HumanoidRootPart.CFrame * CFrame.new(0, 0, 3))
-            end
-            local hum = GU.Hum()
-        until (hum and hum.Health <= 0) or not GU.on.cdk or Window.Destroyed
+        BnnToTarget(CFrame.new(-13223.521484375, 428.1938171386719, -7766.06787109375))
     end
 end
 
@@ -12804,7 +12805,14 @@ function GU.B_QuestEvil4()
         end
     end
     if not name then return end
-    local mob = GU.NearestMob(name)
+    -- yama_cdk.lua dòng 93: chỉ mob có HazeESP (dấu tím) mới tính vào trial; banana đánh mob gần nhất cùng tên nên có thể đánh nhầm
+    local mob
+    local enemies = workspace:FindFirstChild("Enemies")
+    if enemies then
+        for _, m in ipairs(enemies:GetChildren()) do
+            if string.find(m.Name, name, 1, true) and m:FindFirstChild("HazeESP") and GU.Alive(m) then mob = m break end
+        end
+    end
     if mob then
         GU.B_Kill(mob, stillOn, true, "Sword")
     else
@@ -12866,18 +12874,18 @@ function GU.A_TrialReply(side, reply)
     GU.A_NotifyOnce("cdkTrial" .. side, "CDK StartTrial " .. side .. " -> " .. string.sub(text, 1, 120), 10)
 end
 
--- Thử nghiệm (không có trong banana / vxeze): StartTrial trả nil và quest không chuyển sang trạng thái âm nghĩa là
--- server không bắt đầu trial. Theo wiki, quest CDK bắt đầu bằng cách nói chuyện với Crypt Master ở đồi sau Mansion rồi
--- đồng ý vào hầm; script cũ không có bước này. Bay tới NPC đó để xem server có trả lời khác không. Không gọi remote nào khác.
-function GU.A_GoCryptMaster()
-    local npc = GU.FindNpc("Crypt Master")
-    local hrp = npc and npc:FindFirstChild("HumanoidRootPart")
-    if not hrp then
-        GU.A_NotifyOnce("cdkCrypt", "CDK: server không bắt đầu trial và không thấy NPC Crypt Master (có thể chưa nạp map)", 10)
-        return
-    end
-    GU.A_NotifyOnce("cdkCrypt", "CDK: server không bắt đầu trial, đang bay tới Crypt Master", 10)
-    if GU.Dist(hrp.Position) > 8 then BnnToTarget(hrp.CFrame * CFrame.new(0, 0, 4)) end
+-- Mở cửa hầm trước khi làm trial, theo tushita_cdk.lua dòng 62-64 / yama_cdk.lua dòng 68-70.
+-- Banana và vxeze không có bước này nên StartTrial trả nil và Good / Evil đứng yên.
+-- Trả true khi cửa đã mở ("opened"); chưa mở thì gửi chuỗi OpenDoor rồi trả false để nhịp sau thử lại.
+function GU.A_CdkDoor()
+    local reply = CommF:InvokeServer("CDKQuest", "OpenDoor")
+    if tostring(reply) == "opened" then return true end
+    GU.A_NotifyOnce("cdkDoor", "CDK: cửa hầm chưa mở (OpenDoor -> " .. tostring(reply) .. "), đang mở", 10)
+    task.wait(0.7)
+    CommF:InvokeServer("CDKQuest", "OpenDoor")
+    task.wait(0.3)
+    CommF:InvokeServer("CDKQuest", "OpenDoor", true)
+    return false
 end
 
 function GU.CdkStep()
@@ -12976,30 +12984,43 @@ function GU.CdkStep()
             fireproximityprompt(p3.ProximityPrompt)
         end
     end
-    -- Chẩn đoán (không có trong banana): báo nhánh đang chạy và giá trị chưa có bước làm
-    do
-        local branch = (good ~= 4 and good ~= -2) and "Good" or "Evil"
-        local v = branch == "Good" and good or evil
-        local handled = v == -3 or v == -4 or v == -5
-        GU.A_NotifyOnce("cdkBranch", "CDK nhánh " .. branch .. ": giá trị " .. tostring(v)
-            .. (handled and " (có bước làm)" or " (chưa có bước làm, chỉ gửi StartTrial)"), 10)
+    -- Chọn nhánh theo tushita_cdk.lua / yama_cdk.lua. Giá trị -3, -4, -5 là trial đang chạy; 1, 2, 3 là số trial đã xong
+    -- (các file đó chờ Good / Evil == 1, 2, 3 sau mỗi trial). Nhánh nào đang trong trial thì làm nhánh đó; chưa có trial
+    -- nào thì nhánh nào chưa đủ 3 trial sẽ bắt đầu trial, Good trước. Còn lại dùng luật cũ của banana.
+    local function Active(v) return v == -3 or v == -4 or v == -5 end
+    local function Below(v) return type(v) == "number" and v >= 0 and v < 3 end
+    local side
+    if Active(good) then side = "Good"
+    elseif Active(evil) then side = "Evil"
+    elseif Below(good) then side = "Good"
+    elseif Below(evil) then side = "Evil"
+    else side = (good ~= 4 and good ~= -2) and "Good" or "Evil" end
+    local value = side == "Good" and good or evil
+    GU.A_NotifyOnce("cdkBranch", "CDK nhánh " .. side .. ": giá trị " .. tostring(value)
+        .. " Finished=" .. tostring(prog.Finished), 10)
+
+    -- Trial chỉ chạy khi cửa hầm đã mở (xem GU.A_CdkDoor)
+    if not GU.A_CdkDoor() then return end
+
+    if not Active(value) then
+        -- Chưa có trial đang chạy: xin server bắt đầu trial. Evil gửi 2 lần như yama_cdk.lua dòng 73-74.
+        if prog.Finished ~= true then
+            local reply = CommF:InvokeServer("CDKQuest", "StartTrial", side)
+            if side == "Evil" then CommF:InvokeServer("CDKQuest", "StartTrial", "Evil") end
+            GU.A_TrialReply(side, reply)
+        end
+        return
     end
-    if good ~= 4 and good ~= -2 then
-        local reply = CommF:InvokeServer("CDKQuest", "StartTrial", "Good")
-        GU.A_TrialReply("Good", reply)
-        if reply == nil and not (good == -3 or good == -4 or good == -5) then GU.A_GoCryptMaster() end
-        if good == -3 then GU.B_QuestGood3()
-        elseif good == -4 then GU.B_QuestGood4()
-        elseif good == -5 then GU.B_QuestGood5() end
+    if side == "Good" then
+        if value == -3 then GU.B_QuestGood3()
+        elseif value == -4 then GU.B_QuestGood4()
+        elseif value == -5 then GU.B_QuestGood5() end
     else
-        local reply = CommF:InvokeServer("CDKQuest", "StartTrial", "Evil")
-        GU.A_TrialReply("Evil", reply)
-        if reply == nil and not (evil == -3 or evil == -4 or evil == -5) then GU.A_GoCryptMaster() end
-        if evil == -3 then
+        if value == -3 then
             GU.B_QuestEvil3()
-        elseif evil == -4 then
+        elseif value == -4 then
             GU.B_QuestEvil4()
-        elseif evil == -5 then
+        elseif value == -5 then
             task.spawn(function() CommF:InvokeServer("Bones", "Buy", 1, 1) end)
             GU.B_QuestEvil5()
         end
