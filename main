@@ -57,13 +57,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-   OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {2, 1, 2, 2, 2, 2},
-    TabBatchDelay       = 10,
-    TabRevealStagger    = 10,
 })
 
 -- =====================================================
@@ -3481,9 +3474,6 @@ local function farmLevelLoop()
                 return
             end
 
-            -- Farm Material (tab Farming): bật thì bỏ quest, chỉ đánh mob rơi nguyên liệu đã chọn
-            if PhongMaterial and PhongMaterial.Step(hrp) then return end
-
             local okLv, level = pcall(function() return lp.Data.Level.Value end)
             if not okLv or type(level) ~= "number" then return end
 
@@ -3718,7 +3708,7 @@ local function farmBonesLoop()
         if game.PlaceId == id then isInSea3 = true break end
     end
 
-    if not isInSea3 and not (PhongMaterial and PhongMaterial.On) then
+    if not isInSea3 then
         FarmStatus:Set("Status: ⚠️ Not in Sea 3! Travelling...")
         Window:Notify({
             Title   = "PhongdzHub",
@@ -3753,9 +3743,6 @@ local function farmBonesLoop()
                 task.wait(1)
                 return
             end
-
-            -- Farm Material (tab Farming): bật thì bỏ quest, chỉ đánh mob rơi nguyên liệu đã chọn
-            if PhongMaterial and PhongMaterial.Step(hrp) then return end
 
             -- ===== QUEST (bnn: LevelFarmController + QuestBoneAndkatakuri) =====
             -- Tắt Auto Quest: bỏ qua hoàn toàn, đánh cả 4 loại mob xương.
@@ -4028,8 +4015,9 @@ MasterySection:CreateToggle({
 -- =====================================================
 -- FARMING MATERIAL (tab Farming) — port từ banana (mục "Farming Material": Select Material + Farm Material)
 -- và vxeze (mục "Material Farm", bảng MaterialMobs theo từng Sea).
--- Giống banana: không phải chế độ farm riêng, chạy bên trong Farm Level / Farm Bones nên cần bật Start Farm.
--- Bật Farm Material thì vòng farm bỏ quest, chỉ đánh mob rơi nguyên liệu đã chọn (hook PhongMaterial.Step).
+-- ĐỘC LẬP với Start Farm: công tắc Farm Material có vòng lặp riêng, không cần bật Start Farm / Farm Level / Farm Bones.
+-- (Bản trước chạy bên trong Farm Level / Farm Bones như banana.) Bật cả hai cùng lúc thì hai vòng giành vị trí của nhau.
+-- Bật Farm Material thì đánh mob rơi nguyên liệu đã chọn, không nhận quest.
 -- Chọn nguyên liệu chỉ rơi ở Sea khác → tự Travel sang Sea đó (như vxeze: lấy Sea cao nhất có mob).
 -- Khác banana/vxeze: tìm mob theo spawn part của hub (FindSpawnPart) thay vì bảng toạ độ; cài đặt lưu qua PhongSave.
 -- Bọc trong do ... end để không ăn thêm biến local (hub sát giới hạn 200); chỉ PhongMaterial là global.
@@ -4118,7 +4106,7 @@ do
         end
     end
 
-    -- Được gọi mỗi nhịp trong farmLevelLoop / farmBonesLoop. Trả true = đã xử lý nhịp này (vòng gọi bỏ qua quest/mob thường).
+    -- Được vòng lặp riêng của Farm Material gọi mỗi nhịp. Trả true = đã xử lý nhịp này.
     function State.Step(hrp)
         if not State.On then return false end
 
@@ -4207,12 +4195,50 @@ do
                 pcall(UseFarmSkills)
             end
             BnnToTarget(mobHrp.CFrame * CFrame.new(0, hover.y, 0))
-        until not farmRunning
-            or not State.On
+        until not State.On
             or not mob.Parent
             or mobHum.Health <= 0
 
         return true
+    end
+
+    -- Vòng lặp riêng (không dùng farmThread / farmRunning của Start Farm)
+    local loopRunning = false
+    local function MaterialLoop()
+        if loopRunning then return end
+        loopRunning = true
+        local warnedAt = 0
+        while State.On and not Window.Destroyed do
+            local ok, err = pcall(function()
+                local char = lp.Character
+                local hum  = char and char:FindFirstChildOfClass("Humanoid")
+                local hrp  = char and char:FindFirstChild("HumanoidRootPart")
+                if not hum or hum.Health <= 0 or not hrp then
+                    FarmStatus:Set("Status: Waiting for character...")
+                    task.wait(1)
+                    return
+                end
+                State.Step(hrp)
+            end)
+            if not ok then
+                warn("[Farm Material] " .. tostring(err))
+                if tick() - warnedAt > 8 then
+                    warnedAt = tick()
+                    pcall(function()
+                        Window:Notify({ Title = "PhongdzHub", Content = "[Farm Material] lỗi: " .. string.sub(tostring(err), 1, 120), Duration = 4 })
+                    end)
+                end
+                task.wait(1)
+            end
+            task.wait()
+        end
+        loopRunning = false
+        -- Dừng bay và trả va chạm nếu Start Farm không đang chạy
+        if not farmRunning then
+            getgenv().noclip = false
+            pcall(CancelFlight)
+            pcall(function() FarmStatus:Set("Status: Idle") end)
+        end
     end
 
     local MaterialSection = FarmingTab:CreateSection("Farming Material")
@@ -4236,12 +4262,15 @@ do
         Callback = function(enabled)
             State.On = enabled == true
             ignoredSpawns = {}
-            if State.On and not farmRunning then
-                Window:Notify({
-                    Title    = "PhongdzHub",
-                    Content  = "Farm Material chạy trong Farm Level / Farm Bones, hãy bật Start Farm.",
-                    Duration = 4,
-                })
+            if State.On then
+                if farmRunning then
+                    Window:Notify({
+                        Title    = "PhongdzHub",
+                        Content  = "Start Farm đang chạy: hai vòng sẽ giành vị trí của nhau, nên tắt Start Farm.",
+                        Duration = 4,
+                    })
+                end
+                task.spawn(MaterialLoop)
             end
         end,
     })
