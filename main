@@ -57,14 +57,245 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-        OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {2, 1, 2, 2, 2, 2},
-    TabBatchDelay       = 10,
-    TabRevealStagger    = 10,
 })
+
+-- =====================================================
+-- PHONGSAVE — lưu cài đặt cho toàn bộ hub
+--   Bọc Window:CreateTab → Tab:CreateSection → Section:CreateToggle / CreateSlider / CreateSelectionBox /
+--   CreateMultiSelectionBox / CreateSkillSelector. Mọi điều khiển của mọi tab tự được lưu, không cần sửa từng tab.
+--   * File: PhongdzHub/Config_<UserId>.json (cần executor có writefile / readfile / isfile).
+--   * Khoá lưu = "Tên tab/Tên section/Tên điều khiển"; trùng tên trong cùng section thì thêm #2, #3 theo thứ tự tạo.
+--     Đổi tên điều khiển hoặc đổi thứ tự trùng tên thì giá trị cũ của điều khiển đó bị bỏ qua.
+--   * Khôi phục chạy một lần sau khi hub dựng xong (PhongSave.Restore, gọi ở cuối file):
+--       slider / hộp chọn / chọn nhiều / Select Skills trước, công tắc sau (nếu "Load Saved Toggles on Start" bật).
+--       Công tắc dùng :Set(true) nên callback chạy y như bấm tay, kể cả bật vòng farm.
+--   * Trong lúc khôi phục và 4 giây sau đó, thay đổi không ghi vào file. Nhờ vậy công tắc bị Gate tự tắt
+--     (ví dụ lưu ở Sea 3, vào lại ở Sea 2) vẫn giữ nguyên giá trị đã lưu.
+--   * Ghi file trễ 1 giây sau thay đổi cuối để không ghi liên tục khi kéo slider.
+-- =====================================================
+PhongSave = {}
+do
+    local HttpService = game:GetService("HttpService")
+    local FOLDER = "PhongdzHub"
+    local FILE = FOLDER .. "/Config_" .. tostring(game:GetService("Players").LocalPlayer.UserId) .. ".json"
+    local AUTO_KEY = "Setting/Config/Load Saved Toggles on Start"
+
+    local canFile = type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function"
+    local cfg = {}
+    if canFile then
+        pcall(function()
+            if isfile(FILE) then
+                local data = HttpService:JSONDecode(readfile(FILE))
+                if type(data) == "table" then cfg = data end
+            end
+        end)
+    end
+
+    local counters = {}
+    local settingsQueue, toggleQueue = {}, {}
+    local restoring = false
+    local saveToken = 0
+
+    local function Flush()
+        if not canFile then return end
+        pcall(function()
+            if type(makefolder) == "function" and type(isfolder) == "function" and not isfolder(FOLDER) then
+                makefolder(FOLDER)
+            end
+            writefile(FILE, HttpService:JSONEncode(cfg))
+        end)
+    end
+
+    local function Record(key, value)
+        if restoring then return end
+        cfg[key] = value
+        saveToken = saveToken + 1
+        local token = saveToken
+        task.delay(1, function()
+            if token == saveToken then Flush() end
+        end)
+    end
+
+    local function UniqueKey(prefix, name)
+        local base = prefix .. "/" .. tostring(name)
+        counters[base] = (counters[base] or 0) + 1
+        return counters[base] == 1 and base or (base .. "#" .. counters[base])
+    end
+
+    local function CopyList(list)
+        local out = {}
+        if type(list) == "table" then
+            for _, v in ipairs(list) do table.insert(out, v) end
+        end
+        return out
+    end
+
+    local function Wrap(sec, prefix)
+        local origToggle = sec.CreateToggle
+        if origToggle then
+            sec.CreateToggle = function(self, control)
+                control = control or {}
+                local key = UniqueKey(prefix, control.Name or "Toggle")
+                local userCb = control.Callback
+                control.Callback = function(v)
+                    Record(key, v == true)
+                    if userCb then return userCb(v) end
+                end
+                local api = origToggle(self, control)
+                local saved = cfg[key]
+                if type(saved) == "boolean" and saved ~= (control.Default == true) then
+                    table.insert(toggleQueue, { key = key, run = function() api:Set(saved) end })
+                end
+                return api
+            end
+        end
+
+        local origSlider = sec.CreateSlider
+        if origSlider then
+            sec.CreateSlider = function(self, control)
+                control = control or {}
+                local key = UniqueKey(prefix, control.Name or "Slider")
+                local userCb = control.Callback
+                control.Callback = function(v)
+                    Record(key, v)
+                    if userCb then return userCb(v) end
+                end
+                local api = origSlider(self, control)
+                local saved = cfg[key]
+                if type(saved) == "number" and saved ~= control.Default then
+                    table.insert(settingsQueue, function() api:Set(saved) end)
+                end
+                return api
+            end
+        end
+
+        local origSelect = sec.CreateSelectionBox
+        if origSelect then
+            sec.CreateSelectionBox = function(self, control)
+                control = control or {}
+                local key = UniqueKey(prefix, control.Name or "Select")
+                local userCb = control.Callback
+                control.Callback = function(o, ...)
+                    Record(key, o == nil and "" or o)
+                    if userCb then return userCb(o, ...) end
+                end
+                local api = origSelect(self, control)
+                local saved = cfg[key]
+                if type(saved) == "string" and saved ~= "" and saved ~= control.Default then
+                    table.insert(settingsQueue, function() api:Set(saved, true) end)
+                end
+                return api
+            end
+        end
+
+        local origMulti = sec.CreateMultiSelectionBox
+        if origMulti then
+            sec.CreateMultiSelectionBox = function(self, control)
+                control = control or {}
+                local key = UniqueKey(prefix, control.Name or "Multi")
+                local userCb = control.Callback
+                control.Callback = function(list, ...)
+                    Record(key, CopyList(list))
+                    if userCb then return userCb(list, ...) end
+                end
+                local api = origMulti(self, control)
+                local saved = cfg[key]
+                if type(saved) == "table" and #saved > 0 then
+                    table.insert(settingsQueue, function() api:Set(CopyList(saved), true) end)
+                end
+                return api
+            end
+        end
+
+        -- Select Skills: giá trị đã lưu thay cho Defaults ngay lúc tạo (hub dò trạng thái của hộp này, không cần callback)
+        local origSkill = sec.CreateSkillSelector
+        if origSkill then
+            sec.CreateSkillSelector = function(self, control)
+                control = control or {}
+                local key = UniqueKey(prefix, control.Name or "Skills")
+                local userCb = control.Callback
+                control.Callback = function(a, b, c, d)
+                    if type(d) == "table" then Record(key, d) elseif type(a) == "table" then Record(key, a) end
+                    if userCb then return userCb(a, b, c, d) end
+                end
+                local saved = cfg[key]
+                if type(saved) == "table" then
+                    local defaults = type(control.Defaults) == "table" and control.Defaults or {}
+                    for group, skills in pairs(saved) do
+                        if type(skills) == "table" then
+                            defaults[group] = defaults[group] or {}
+                            for skill, on in pairs(skills) do
+                                if type(on) == "boolean" then defaults[group][skill] = on end
+                            end
+                        end
+                    end
+                    control.Defaults = defaults
+                end
+                return origSkill(self, control)
+            end
+        end
+    end
+
+    -- Bọc ở cấp Window: mọi tab tạo sau dòng này đều đi qua lớp bọc
+    local origCreateTab = Window.CreateTab
+    Window.CreateTab = function(self, tabName)
+        local tab = origCreateTab(self, tabName)
+        local origSection = tab.CreateSection
+        tab.CreateSection = function(selfTab, sectionName)
+            local sec = origSection(selfTab, sectionName)
+            Wrap(sec, tostring(tabName) .. "/" .. tostring(sectionName))
+            return sec
+        end
+        return tab
+    end
+
+    function PhongSave.CanSave() return canFile end
+    function PhongSave.File() return FILE end
+    function PhongSave.AutoKey() return AUTO_KEY end
+    function PhongSave.AutoRestore()
+        local v = cfg[AUTO_KEY]
+        return v == nil and true or v == true
+    end
+
+    function PhongSave.Restore()
+        restoring = true
+        for _, run in ipairs(settingsQueue) do
+            pcall(run)
+            task.wait(0.03)
+        end
+        settingsQueue = {}
+        local restored = 0
+        if PhongSave.AutoRestore() then
+            for _, item in ipairs(toggleQueue) do
+                if Window.Destroyed then break end
+                if pcall(item.run) then restored = restored + 1 end
+                task.wait(0.15)
+            end
+        end
+        toggleQueue = {}
+        task.delay(4, function() restoring = false end)
+        return restored
+    end
+
+    -- Giá trị tự do (ô nhập chữ không đi qua lớp bọc): dùng cho "Script URL or file" của Auto Load Script
+    function PhongSave.GetValue(key, default)
+        local v = cfg[key]
+        if v == nil then return default end
+        return v
+    end
+    function PhongSave.SetValue(key, value) Record(key, value) end
+
+    function PhongSave.Reset()
+        cfg = {}
+        saveToken = saveToken + 1
+        if canFile then
+            pcall(function()
+                if type(delfile) == "function" and isfile(FILE) then delfile(FILE) else writefile(FILE, "{}") end
+            end)
+        end
+    end
+end
+
 
 -- SERVICES
 local Players           = game:GetService("Players")
@@ -83,6 +314,7 @@ local LocalPlayerTab = Window:CreateTab("Local Player")
 local SettingFarmTab = Window:CreateTab("Setting Farm")
 local SkillTab       = Window:CreateTab("Hold and Select Skill")
 local FarmingTab     = Window:CreateTab("Farming")
+FarmOtherTab = Window:CreateTab("Farming Other") -- biến global: hub sát giới hạn 200 biến local, đứng dưới tab Farming
 StackFarmTab = Window:CreateTab("Stack Farm") -- biến global: hub sát giới hạn 200 biến local
 FruitRaidTab = Window:CreateTab("Fruits and Raid,Dunge") -- biến global, đứng sau Stack Farm như banana
 local SeaEventTab     = Window:CreateTab("Sea Event")
@@ -3792,7 +4024,7 @@ MasterySection:CreateToggle({
 -- Giống banana: không phải chế độ farm riêng, chạy bên trong Farm Level / Farm Bones nên cần bật Start Farm.
 -- Bật Farm Material thì vòng farm bỏ quest, chỉ đánh mob rơi nguyên liệu đã chọn (hook PhongMaterial.Step).
 -- Chọn nguyên liệu chỉ rơi ở Sea khác → tự Travel sang Sea đó (như vxeze: lấy Sea cao nhất có mob).
--- Khác banana/vxeze: tìm mob theo spawn part của hub (FindSpawnPart) thay vì bảng toạ độ; chưa lưu cài đặt vào file.
+-- Khác banana/vxeze: tìm mob theo spawn part của hub (FindSpawnPart) thay vì bảng toạ độ; cài đặt lưu qua PhongSave.
 -- Bọc trong do ... end để không ăn thêm biến local (hub sát giới hạn 200); chỉ PhongMaterial là global.
 -- =====================================================
 do
@@ -7423,6 +7655,7 @@ do
         CheckBoat = CheckBoat, SetBoatNoclip = SetBoatNoclip, ManageTween = ManageTween,
         StopAllBoatTweens = StopAllBoatTweens, DistanceToNearestIsland = DistanceToNearestIsland,
         Fly = Fly, IsSitting = IsSitting, SE = SE, TIKI_SPOT = TIKI_SPOT,
+        DetectRoughSea = DetectRoughSea, TeleportSeaEvents = TeleportSeaEvents,
     }
 end
 
@@ -7442,7 +7675,7 @@ end
 --   * Bấm skill dùng SkillApi của hub (tab Hold and Select Skill) thay cho CheckCDSkillTransformation + holdskill.
 --   * Điểm ngắm skill đặt qua getgenv().AimPos (hook của SkillApi), không dùng G.Hit/G.Target.
 --   * Kho đồ đọc qua PhongGU.Inventory (tab Get and Upgrade Items).
---   * Mô tả dưới công tắc hiển thị bằng nhãn nhỏ; chưa lưu cài đặt vào file.
+--   * Mô tả dưới công tắc hiển thị bằng nhãn nhỏ; cài đặt lưu qua PhongSave.
 --   * Các công tắc chạy vòng riêng và cùng gọi BnnToTarget như banana: bật nhiều cái một lúc thì chúng giành nhau vị trí.
 -- Bọc trong do ... end để không ăn thêm biến local của file chính.
 -- =====================================================
@@ -7681,7 +7914,8 @@ do
         return nil
     end
 
-    local function DragonHunterStep()
+    local function DragonHunterStep(isOn)
+        isOn = isOn or function() return VE.craft end
         local npc = FindNpc("Dragon Hunter")
         if not npc then
             WarnOnce("noDragonHunter", "Không thấy NPC Dragon Hunter")
@@ -7710,15 +7944,15 @@ do
             repeat
                 task.wait()
                 BnnToTarget(ember.Part.CFrame)
-            until not ember or not ember.Parent or not VE.craft or Window.Destroyed
+            until not ember or not ember.Parent or not isOn() or Window.Destroyed
             return
         end
 
         local quest = VE.quest
         if string.find(quest, "Hydra Enforcers") then
-            HuntMob({ "Hydra Enforcer" }, function() return VE.craft end)
+            HuntMob({ "Hydra Enforcer" }, isOn)
         elseif string.find(quest, "Venomous Assailants") then
-            HuntMob({ "Venomous Assailant" }, function() return VE.craft end)
+            HuntMob({ "Venomous Assailant" }, isOn)
         elseif string.find(quest, "trees") then
             local tree = DetectTree()
             if tree then
@@ -7735,11 +7969,13 @@ do
                         BnnToTarget(CFrame.new((pivot * CFrame.new(5, -20, 0)).Position))
                         AimAt(CFrame.new((pivot * CFrame.new(0, -20, 0)).Position))
                     end
-                until not tree.Parent or not VE.craft or Window.Destroyed
+                until not tree.Parent or not isOn() or Window.Destroyed
                     or tree:GetAttribute("AlreadyDestroyedClient") or tick() - started >= 15
             end
         end
     end
+
+    PhongVolcano = { DragonHunterStep = DragonHunterStep, VE = VE } -- dùng chung với tab Farming Other
 
     local function CraftStep()
         if ItemCount("Volcanic Magnet") > 0 then
@@ -8162,6 +8398,1044 @@ end
 
 
 -- =====================================================
+-- TAB: FARMING OTHER — port từ Banana Cat (DevxBananaCat), page "Farming Orther" (8975-10806)
+--   Event Easter      8976-9010    Open Easter Shop, Auto Collect Egg Easter
+--   Quest Dragon      9481-10090   Auto Quest Dojo Trainer (White/Yellow/Purple/Green/Red), Auto Quest Dragon Hunter
+--   Attack All Mobs   9489-9535    Auto Attack All Mob and Boss
+--   Berry             10151-10190  Hop Find Berry, Auto Collect Berry
+--   Farm Chest        10191-10301  Value Collect Chest to Hop, Auto Chest Hop, Use Method Teleport, Auto Chest
+--   Raid Law          10302-10345  Auto Buy Chip and Attack Law
+--   Farm Observation  10346-10571  Auto UP Observation V2, Farm Observation, Farm Observation [ Hop Server ]
+--   Auto Kill Mob     10572-10686  Select Mob, Kill Mob
+--   Auto Boss         10687-10806  Select Boss, Refresh Boss, Kill Boss, Kill All Boss, Hop Server Find Boss
+-- Khác bản gốc:
+--   * Tên tab viết đúng chính tả "Farming Other" (banana ghi "Farming Orther").
+--   * Banana chặn các vòng này bằng cờ StackFarmOther (Stack Farm đang chạy thì nhường). Hub này không có cờ đó nên
+--     đọc getgenv().StackFarmOther, mặc định coi là được phép chạy.
+--   * Bay bằng BnnToTarget; boat dùng lại hàm của tab Sea Event qua bảng PhongSea; chest dùng PhongGU (tab Get and Upgrade Items).
+--   * Quest Dragon Hunter dùng chung hàm với tab Volcano Event (PhongVolcano.DragonHunterStep).
+--   * Auto Collect Berry chọn bụi gần nhất thay vì bụi đầu tiên trong danh sách.
+--   * Auto Quest Dojo Trainer: đai Purple, nếu chưa có Elite nào thì cứ 10 giây gọi "EliteHunter" để server tạo Elite.
+--   * Cờ "Ignored" gắn bằng bảng theo dõi riêng cho spawn part; riêng chest/spawn của Pirates dùng IntValue như bản gốc.
+--   * Không có "Webhook" hay phần Fishing: banana để Fishing ở page riêng, vxeze mới gộp chung vào Farming Other.
+--   * Cài đặt lưu qua PhongSave (khung bọc ngay sau khi tạo Window).
+-- Bọc trong do ... end để không ăn thêm biến local của file chính.
+-- =====================================================
+do
+    local Workspace = workspace
+    local RS        = game:GetService("ReplicatedStorage")
+    local CS        = game:GetService("CollectionService")
+    local Lighting  = game:GetService("Lighting")
+    local VIM       = game:GetService("VirtualInputManager")
+    local PlayersS  = game:GetService("Players")
+    local SEA2_IDS  = { 4442272183, 79091703265657 }
+    local SEA3_IDS  = { 7449423635, 100117331123089 }
+
+    local FO = {
+        on = {}, toggles = {}, running = {},
+        mobs = {}, boss = nil, bossAll = false, bossHop = false,
+        berryHop = false, chestHop = 20, chestTp = false, chestHopOn = false, obsHop = false,
+        ignSpawn = {}, belt = nil, lastElite = 0, roughOffset = 0, chestCount = 0,
+    }
+
+    -- ---------- Hàm dùng chung ----------
+    local function Notify(text)
+        pcall(function() Window:Notify({ Title = "PhongdzHub", Content = text, Duration = 4 }) end)
+    end
+
+    local warnedAt = {}
+    local function WarnOnce(key, text, gap)
+        if warnedAt[key] and tick() - warnedAt[key] < (gap or 8) then return end
+        warnedAt[key] = tick()
+        Notify(text)
+    end
+
+    local function InSea(ids) return table.find(ids, game.PlaceId) ~= nil end
+    local function Hrp()
+        local c = lp.Character
+        return c and c:FindFirstChild("HumanoidRootPart")
+    end
+    local function Dist(pos)
+        local hrp = Hrp()
+        if not hrp or not pos then return math.huge end
+        return (hrp.Position - pos).Magnitude
+    end
+    local function Alive(m)
+        if not m or not m.Parent then return false end
+        local h = m:FindFirstChildWhichIsA("Humanoid")
+        return h ~= nil and h.Health > 0 and m:FindFirstChild("HumanoidRootPart") ~= nil
+    end
+    local function Allowed() return getgenv().StackFarmOther ~= false end
+    local function Pivot(i)
+        if not i then return nil end
+        if i:IsA("Model") then return i:GetPivot() end
+        if i:IsA("BasePart") then return i.CFrame end
+        return nil
+    end
+    local function Has(name)
+        local ok, r = pcall(function() return PhongGU.HasItem(name) end)
+        return ok and r == true
+    end
+    local function Count(name)
+        local ok, n = pcall(function() return PhongGU.Inventory()[name] or 0 end)
+        return ok and n or 0
+    end
+    local function Hop() pcall(function() PhongGU.Hop() end) end
+    local function PressKey(code)
+        pcall(function()
+            VIM:SendKeyEvent(true, code, false, game)
+            VIM:SendKeyEvent(false, code, false, game)
+        end)
+    end
+
+    -- Vòng chạy riêng cho từng công tắc (pcall; lỗi hiện lên màn hình qua PhongGU.A_NotifyOnce)
+    local function RunLoop(key, interval, fn)
+        if not FO.on[key] or FO.running[key] then return end
+        FO.running[key] = true
+        task.spawn(function()
+            while FO.on[key] and not Window.Destroyed do
+                local ok, err = pcall(fn)
+                if not ok then
+                    pcall(function()
+                        PhongGU.A_NotifyOnce("fo_" .. key, "[" .. key .. "] lỗi: " .. string.sub(tostring(err), 1, 160), 8)
+                    end)
+                    warn("[Farming Other] " .. key .. ": " .. tostring(err))
+                    task.wait(1)
+                end
+                task.wait(interval)
+            end
+            FO.running[key] = nil
+        end)
+    end
+
+    local function TurnOff(key)
+        FO.on[key] = false
+        pcall(function() FO.toggles[key]:Set(false) end)
+    end
+
+    local function Gate(key, label, ids, seaName)
+        if InSea(ids) then return true end
+        Notify(label .. ": chỉ chạy ở " .. seaName)
+        FO.on[key] = false
+        task.defer(function() pcall(function() FO.toggles[key]:Set(false) end) end)
+        return false
+    end
+
+    local function AnyOn()
+        for _, v in pairs(FO.on) do if v then return true end end
+        return false
+    end
+    local function StopMoving()
+        if not AnyOn() then
+            if PhongSea then pcall(PhongSea.StopAllBoatTweens) end
+            pcall(CancelFlight)
+        end
+    end
+
+    -- Vị trí đứng trên đầu mục tiêu: Blox Fruit đứng bên trái như banana, vũ khí khác đứng bên phải
+    local function Above()
+        local cat = SelectedWeapon and SelectedWeapon:Get() or "Melee"
+        return CFrame.new(cat == "Blox Fruit" and -7 or 7, 20, 0)
+    end
+
+    -- ---------- Đánh quái ----------
+    local function Fight(mob, stillOn, bring)
+        repeat
+            task.wait()
+            if not Alive(mob) then break end
+            SizePart(mob)
+            if bring then pcall(BringMob, mob) end
+            pcall(EquipSelectedWeapon)
+            ClickM1(mob)
+            BnnToTarget(mob.HumanoidRootPart.CFrame * Above())
+        until not Alive(mob) or Window.Destroyed or (stillOn and not stillOn())
+    end
+
+    -- spawn part gần nhất của danh sách tên mob chưa bị bỏ qua (DetectPartSpawnMob)
+    local function SpawnPart(names)
+        local hrp = Hrp()
+        if not hrp then return nil, 0 end
+        local bestPart, bestDist, total = nil, math.huge, 0
+        for _, name in ipairs(names) do
+            local part, count = FindSpawnPart(name, hrp.Position, FO.ignSpawn)
+            total = total + (count or 0)
+            if part then
+                local d = (part.Position - hrp.Position).Magnitude
+                if d < bestDist then bestPart, bestDist = part, d end
+            end
+        end
+        return bestPart, total, bestDist
+    end
+
+    -- Có mob thì đánh; không có thì bay lên spawn point gần nhất. Luôn trả true = đã xử lý nhịp này.
+    local function HuntMob(names, stillOn, bring)
+        local mob = FindNearestMob(names)
+        if mob then
+            Fight(mob, stillOn, bring ~= false)
+            return true, mob
+        end
+        local part, total, d = SpawnPart(names)
+        if part then
+            if d <= 100 then
+                FO.ignSpawn[part] = true
+                task.wait(0.25)
+            else
+                BnnToTarget(part.CFrame * CFrame.new(0, 60, 0))
+            end
+        elseif total > 0 then
+            FO.ignSpawn = {}
+            task.wait(0.5)
+        else
+            task.wait(1)
+        end
+        return true, nil
+    end
+
+    -- Boss / mob đặc biệt nằm trong Enemies hoặc ReplicatedStorage (CheckNameBoss)
+    local function FindBoss(names)
+        local ok, m = pcall(function() return PhongGU.FindBoss(names) end)
+        return ok and m or nil
+    end
+
+    -- ---------- Skill (AutoAllSkill) ----------
+    local SKILL_EQUIP_ORDER = { "Melee", "Sword", "Blox Fruit", "Gun" }
+    local SKILL_READY_ORDER = { "Melee", "Sword", "Gun", "Blox Fruit" }
+    local ALL_TIPS = { Melee = true, Sword = true, ["Blox Fruit"] = true, Gun = true }
+    local function UseSkills(tipSet)
+        local char = lp.Character
+        local hum  = char and char:FindFirstChildOfClass("Humanoid")
+        if not hum or hum.Health <= 0 then return end
+        local main = lp.PlayerGui:FindFirstChild("Main")
+        local skills = main and main:FindFirstChild("Skills")
+        if not skills then return end
+        local tools = {}
+        for tip in pairs(tipSet) do tools[tip] = NameWeapon(tip) end
+        for _, tip in ipairs(SKILL_EQUIP_ORDER) do
+            local tool = tools[tip]
+            if tool and not skills:FindFirstChild(tool.Name) then
+                pcall(function() hum:EquipTool(tool) end)
+                return
+            end
+        end
+        for _, tip in ipairs(SKILL_READY_ORDER) do
+            local tool = tools[tip]
+            local key = tool and SkillApi.FindReadyKey and SkillApi.FindReadyKey(tool, true)
+            if key then
+                if tool.Parent ~= char then pcall(function() hum:EquipTool(tool) end) end
+                if tool.Parent == char then SkillApi.PressAsync(key, tip) end
+                return
+            end
+        end
+    end
+    local function AimAt(cf)
+        local env = getgenv()
+        env.AimPos = cf
+        env.PhongAimUntil = tick() + 0.5
+        pcall(SkillApi.EnsureAimHook)
+    end
+
+    -- =====================================================
+    -- Event Easter
+    -- =====================================================
+    local function DetectEgg()
+        local hrp = Hrp()
+        if not hrp then return nil end
+        local best, bestD = nil, math.huge
+        for _, egg in ipairs(CS:GetTagged("EasterEgg26")) do
+            local cf = egg:GetAttribute("CFrame")
+            if typeof(cf) == "CFrame" then
+                local d = (hrp.Position - cf.Position).Magnitude
+                if d < bestD then best, bestD = egg, d end
+            end
+        end
+        return best
+    end
+    local function EggStep()
+        if not Allowed() then return end
+        local egg = DetectEgg()
+        if egg then BnnToTarget(egg:GetAttribute("CFrame")) end
+    end
+
+    -- =====================================================
+    -- Attack All Mobs
+    -- =====================================================
+    local function DetectAllMob()
+        for _, root in ipairs({ Workspace:FindFirstChild("Enemies"), RS }) do
+            if root then
+                for _, m in ipairs(root:GetChildren()) do
+                    if m.Name ~= "Spirit Tree" and m:GetAttribute("Level") and m:GetAttribute("FruitType") and Alive(m) then
+                        return m
+                    end
+                end
+            end
+        end
+        return nil
+    end
+    local function AttackAllStep()
+        if not Allowed() then return end
+        local mob = DetectAllMob()
+        if mob then Fight(mob, function() return FO.on.attackAll and Allowed() end, false) end
+    end
+
+    -- =====================================================
+    -- Berry
+    -- =====================================================
+    local function DetectBerry()
+        local hrp = Hrp()
+        if not hrp then return nil end
+        local best, bestD = nil, math.huge
+        for _, bush in ipairs(CS:GetTagged("BerryBush")) do
+            local attrs = bush:GetAttributes()
+            if next(attrs) ~= nil then
+                local cf = Pivot(bush.Parent) or Pivot(bush)
+                if cf then
+                    local d = (hrp.Position - cf.Position).Magnitude
+                    if d < bestD then best, bestD = bush, d end
+                end
+            end
+        end
+        return best
+    end
+    local function BerryStep()
+        local bush = DetectBerry()
+        if not bush then
+            WarnOnce("berry", "Waiting Berry spawn", 5)
+            if FO.berryHop then Hop() end
+            task.wait(5)
+            return
+        end
+        local berry = bush:GetChildren()[1]
+        if not berry then
+            local cf = Pivot(bush.Parent) or Pivot(bush)
+            if cf then BnnToTarget(cf) end
+            return
+        end
+        local cf = Pivot(berry)
+        if cf then BnnToTarget(cf) end
+        local prompt = berry:FindFirstChild("ProximityPrompt", true)
+        if prompt and fireproximityprompt then pcall(fireproximityprompt, prompt) end
+    end
+
+    -- =====================================================
+    -- Farm Chest
+    -- =====================================================
+    local function Space()
+        PressKey(Enum.KeyCode.Space)
+    end
+    local function ChestStep()
+        if not Allowed() then return end
+        local limit = FO.chestHop
+        local ST = getgenv().PhongST or {}
+        if FindBoss("Darkbeard") and ST.attackDark then FO.chestCount = limit return end
+        if Has("Fist of Darkness") and ST.summonDark then FO.chestCount = limit return end
+        if FO.chestCount >= limit and FO.chestHopOn then
+            FO.chestCount = 0
+            Hop()
+            return
+        end
+        local chest = PhongGU.A_GetNearestChest()
+        if chest then
+            FO.chestCount = FO.chestCount + 1
+            local nearSince
+            repeat
+                task.wait()
+                local hrp = Hrp()
+                if not hrp then break end
+                if (hrp.Position - chest.Position).Magnitude <= 5 then
+                    if not nearSince then
+                        nearSince = tick()
+                    elseif tick() - nearSince >= 5 then
+                        PhongGU.A_MarkIgnored(chest)
+                        task.wait(0.1)
+                    end
+                    if not FO.chestTp then Space() end
+                    pcall(CancelFlightOnly)
+                end
+                if FO.chestTp then
+                    hrp.CFrame = chest.CFrame
+                    pcall(CancelFlightOnly)
+                else
+                    BnnToTarget(chest.CFrame, true)
+                end
+            until not chest.Parent or not FO.on.chest or chest:GetAttribute("IsDisabled")
+                or chest:FindFirstChild("Ignored") or not chest:FindFirstChild("TouchInterest")
+                or not Allowed() or Window.Destroyed
+        else
+            local spawn = PhongGU.A_PathFindChest()
+            if spawn then
+                BnnToTarget(spawn.Part.CFrame)
+                if Dist(spawn.Part.Position) <= 100 or PhongGU.A_GetNearestChest() then
+                    PhongGU.A_MarkIgnored(spawn)
+                end
+            else
+                PhongGU.A_ClearPiratesIgnored()
+            end
+        end
+    end
+
+    -- =====================================================
+    -- Raid Law
+    -- =====================================================
+    local function RaidButton()
+        local map = Workspace:FindFirstChild("Map")
+        local ci = map and map:FindFirstChild("CircleIsland")
+        local rs = ci and ci:FindFirstChild("RaidSummon")
+        local b = rs and rs:FindFirstChild("Button")
+        local m = b and b:FindFirstChild("Main")
+        return m and m:FindFirstChildWhichIsA("ClickDetector")
+    end
+    local function ClickRaid()
+        local cd = RaidButton()
+        if cd and fireclickdetector then pcall(fireclickdetector, cd) end
+    end
+    local function LawStep()
+        if Has("Core Brain") then
+            ClickRaid()
+            return
+        end
+        local order = FindBoss("Order")
+        if order then
+            Fight(order, function() return FO.on.law end, false)
+        elseif not Has("Microchip") and lp.Data.Fragments.Value >= 1000 then
+            pcall(function() RS.Remotes.CommF_:InvokeServer("BlackbeardReward", "Microchip", "2") end)
+            task.wait(2)
+        elseif Has("Microchip") then
+            ClickRaid()
+        end
+    end
+
+    -- =====================================================
+    -- Farm Observation
+    -- =====================================================
+    local function BlurOn()
+        local b = Lighting:FindFirstChild("Blur")
+        return b and b.Enabled == true
+    end
+    local function ObsTarget() return InSea(SEA2_IDS) and "Marine Captain" or "Marine Commodore" end
+
+    local function FarmObservationStep()
+        local name = ObsTarget()
+        local mob = FindNearestMob({ name })
+        if not BlurOn() then
+            PressKey(Enum.KeyCode.E)
+            task.wait()
+            local part = SpawnPart({ name })
+            if mob then
+                BnnToTarget(mob.HumanoidRootPart.CFrame * CFrame.new(0, 0, 50))
+            elseif part then
+                BnnToTarget(part.CFrame * CFrame.new(0, 60, 0))
+            end
+            task.wait(3)
+            if not BlurOn() and FO.obsHop then Hop() end
+        elseif mob then
+            repeat
+                task.wait()
+                if Alive(mob) then BnnToTarget(mob.HumanoidRootPart.CFrame * CFrame.new(0, 0, 3)) end
+            until not FO.on.obs or not BlurOn() or not Alive(mob) or Window.Destroyed
+        else
+            local part = SpawnPart({ name })
+            if part then BnnToTarget(part.CFrame * CFrame.new(0, 60, 0)) else FO.ignSpawn = {} task.wait(1) end
+        end
+    end
+
+    local function QuestTitle()
+        local ok, text, visible = pcall(function()
+            local q = lp.PlayerGui.Main.Quest
+            return q.Container.QuestTitle.Title.Text, q.Visible
+        end)
+        if ok then return text or "", visible == true end
+        return "", false
+    end
+
+    local CITIZEN_NPC = Vector3.new(-12441.5908203125, 331.4884948730469, -7676.197265625)
+    local function ObservationV2Step()
+        local CommF = RS.Remotes.CommF_
+        local stage = CommF:InvokeServer("CitizenQuestProgress", "Citizen")
+        local function StartCitizen()
+            if Dist(CITIZEN_NPC) < 10 then
+                CommF:InvokeServer("StartQuest", "CitizenQuest", 1)
+            else
+                BnnToTarget(CFrame.new(CITIZEN_NPC))
+            end
+        end
+        local title, visible = QuestTitle()
+
+        if stage == 0 then
+            if string.find(title, "Forest Pirate") and string.find(title, "50") and visible then
+                HuntMob({ "Forest Pirate" }, function() return FO.on.obs2 end, true)
+            else
+                StartCitizen()
+            end
+        elseif stage == 1 then
+            if string.find(title, "Captain Elephant") and string.find(title, "1") and visible then
+                local boss = FindBoss("Captain Elephant")
+                if boss then
+                    Fight(boss, function() return FO.on.obs2 end, false)
+                else
+                    WarnOnce("elephant", "Waiting Boss Captain Elephant", 5)
+                    task.wait(5)
+                end
+            else
+                StartCitizen()
+            end
+        elseif stage == 2 then
+            BnnToTarget(CFrame.new(-12513.8, 336.167, -9872.91))
+        elseif stage == 3 then
+            local status = CommF:InvokeServer("KenTalk", "Status")
+            local points = tonumber((string.gsub(tostring(status), "%D", ""))) or 0
+            if points >= 5000 then
+                CommF:InvokeServer("KenTalk2", "Start")
+                local haveFruits = Has("Pineapple") and Has("Apple") and Has("Banana")
+                if (lp.Data.Beli.Value >= 5000000 and haveFruits) or Has("Fruit Bowl") then
+                    CommF:InvokeServer("CitizenQuestProgress", "Citizen")
+                    CommF:InvokeServer("KenTalk2", "Buy")
+                else
+                    for _, spawnerName in ipairs({ "PineappleSpawner", "BananaSpawner", "AppleSpawner" }) do
+                        local sp = Workspace:FindFirstChild(spawnerName)
+                        if sp then
+                            local tool = sp:FindFirstChildOfClass("Tool")
+                            local hrp = Hrp()
+                            if tool and tool:FindFirstChild("Handle") and hrp and firetouchinterest then
+                                pcall(firetouchinterest, hrp, tool.Handle, 0)
+                            else
+                                WarnOnce("fruitwait", "Wating Fruit", 5)
+                                task.wait(3)
+                            end
+                        end
+                    end
+                end
+            else
+                local commodore = FindNearestMob({ "Marine Commodore" })
+                if not BlurOn() then
+                    if commodore then BnnToTarget(commodore.HumanoidRootPart.CFrame * CFrame.new(0, 0, 50)) end
+                    PressKey(Enum.KeyCode.E)
+                    task.wait(2)
+                elseif not commodore then
+                    local part = SpawnPart({ "Marine Commodore" })
+                    if part then BnnToTarget(part.CFrame * CFrame.new(0, 60, 0)) else FO.ignSpawn = {} task.wait(1) end
+                else
+                    repeat
+                        task.wait()
+                        if Alive(commodore) then BnnToTarget(commodore.HumanoidRootPart.CFrame * CFrame.new(0, 0, 3)) end
+                    until not FO.on.obs2 or not BlurOn() or not Alive(commodore) or Window.Destroyed
+                end
+            end
+        end
+    end
+
+    -- =====================================================
+    -- Auto Kill Mob
+    -- =====================================================
+    local function CleanMobName(n) return (string.gsub(n, " %[Lv%. %d+%]", "")) end
+
+    local function TableMob()
+        local seen, list = {}, {}
+        local function Add(n)
+            n = CleanMobName(n)
+            if n ~= "" and not seen[n] and not string.find(n, "Boss") then
+                seen[n] = true
+                table.insert(list, n)
+            end
+        end
+        local origin = Workspace:FindFirstChild("_WorldOrigin")
+        local spawns = origin and origin:FindFirstChild("EnemySpawns")
+        if spawns then
+            for _, p in ipairs(spawns:GetChildren()) do Add(p.Name) end
+        end
+        pcall(function()
+            for _, group in pairs(QuestsModule or {}) do
+                for _, def in pairs(group) do
+                    for mob, need in pairs(def.Task or {}) do
+                        if need > 1 and seen[CleanMobName(mob)] == nil and spawns then
+                            -- chỉ thêm mob thật sự có spawn ở Sea hiện tại
+                            for _, p in ipairs(spawns:GetChildren()) do
+                                if CleanMobName(p.Name) == mob then Add(mob) break end
+                            end
+                        end
+                    end
+                end
+            end
+        end)
+        table.sort(list)
+        return list
+    end
+
+    local function KillMobStep()
+        if not Allowed() then return end
+        local names = {}
+        for n in pairs(FO.mobs) do table.insert(names, n) end
+        if #names == 0 then
+            WarnOnce("nomob", "Kill Mob: chưa chọn Select Mob", 10)
+            task.wait(1)
+            return
+        end
+        HuntMob(names, function() return FO.on.killMob and Allowed() end, true)
+    end
+
+    -- =====================================================
+    -- Auto Boss
+    -- =====================================================
+    local BOSS_LIST = {
+        "Gorilla King", "Bobby", "The Saw", "Yeti", "Mob Leader", "Vice Admiral", "Saber Expert", "Warden",
+        "Chief Warden", "Swan", "Magma Admiral", "Fishman Lord", "Wysper", "Thunder God", "Cyborg", "Ice Admiral",
+        "Diamond", "Jeremy", "Orbitus", "Don Swan", "Smoke Admiral", "Awakened Ice Admiral", "Tide Keeper", "Stone",
+        "Island Empress", "Kilo Admiral", "Captain Elephant", "Beautiful Pirate", "Longma", "Cake Queen", "GreyBeard",
+        "Order", "Cursed Captain", "Darkbeard", "Soul Reaper", "rip_indra True Form", "Mihawk", "Cake Prince", "Dough King",
+    }
+    local function TableBoss()
+        local list, seen = {}, {}
+        for _, root in ipairs({ Workspace:FindFirstChild("Enemies"), RS }) do
+            if root then
+                for _, m in ipairs(root:GetChildren()) do
+                    if table.find(BOSS_LIST, m.Name) and not seen[m.Name] then
+                        seen[m.Name] = true
+                        table.insert(list, m.Name)
+                    end
+                end
+            end
+        end
+        table.sort(list)
+        return list
+    end
+    local function BossStep()
+        local target
+        if FO.bossAll then target = FindBoss(TableBoss()) elseif FO.boss then target = FindBoss(FO.boss) end
+        if target then
+            Fight(target, function() return FO.on.boss end, false)
+        elseif FO.bossHop then
+            Hop()
+            task.wait(5)
+        end
+    end
+
+    -- =====================================================
+    -- Quest Dragon — Dojo Trainer
+    -- =====================================================
+    local DOJO_POS = CFrame.new(5868.453125, 1207.7784423828125, 870.819580078125) * CFrame.new(0, 4, -2)
+
+    local function DojoRF() return RS:WaitForChild("Modules"):WaitForChild("Net"):WaitForChild("RF/InteractDragonQuest") end
+    local function DojoRequest()
+        local ok, info = pcall(function() return DojoRF():InvokeServer({ NPC = "Dojo Trainer", Command = "RequestQuest" }) end)
+        return ok and type(info) == "table" and info or nil
+    end
+
+    local function FindBoat()
+        local boats = Workspace:FindFirstChild("Boats")
+        if not boats then return nil end
+        for _, b in ipairs(boats:GetChildren()) do
+            if b:IsA("Model") and b:FindFirstChild("Owner") and tostring(b.Owner.Value) == lp.Name then
+                local hp = b:FindFirstChild("Humanoid")
+                if hp and hp.Value > 0 and b:FindFirstChild("VehicleSeat") then return b end
+            end
+        end
+        return nil
+    end
+
+    -- Quái của đai Yellow (DetectQuestSeaDragon): thuyền địch, cá, piranha trong 500 studs
+    local function DetectSeaTarget()
+        local enemies = Workspace:FindFirstChild("Enemies")
+        if enemies then
+            for _, m in ipairs(enemies:GetChildren()) do
+                local engine, health = m:FindFirstChild("Engine"), m:FindFirstChild("Health")
+                if engine and health and health.Value > 0 and lp:DistanceFromCharacter(engine.Position) < 500 then
+                    return m
+                end
+            end
+        end
+        for _, names in ipairs({ { "Fish Crew Member", "Shark" }, { "Piranha" } }) do
+            local m = FindNearestMob(names)
+            if m and lp:DistanceFromCharacter(m.HumanoidRootPart.Position) < 500 then return m end
+        end
+        return nil
+    end
+
+    -- Mua thuyền ở Tiki Outpost rồi chèo tới Rough Sea. Trả true khi đã xử lý nhịp này.
+    local function SailRoughSea()
+        local boat = FindBoat()
+        local tiki = PhongSea and PhongSea.TIKI_SPOT
+        if not boat then
+            if tiki then
+                if Dist(tiki.Position) > 8 then
+                    BnnToTarget(tiki)
+                else
+                    pcall(function() RS.Remotes.CommF_:InvokeServer("BuyBoat", "PirateBrigade") end)
+                    task.wait(1)
+                end
+            end
+            return true
+        end
+        task.spawn(function() pcall(PhongSea.SetBoatNoclip, boat, true) end)
+        local rough = PhongSea.DetectRoughSea and PhongSea.DetectRoughSea()
+        if rough then
+            task.wait(1)
+            FO.roughOffset = FO.roughOffset == 0 and 7000 or 0
+            PhongGU.A_MarkIgnored(rough)
+            task.wait(0.5)
+        end
+        local y = boat.WorldPivot.Y
+        local goal = CFrame.new(-32975.9921875, y, 25963.7109375) * CFrame.new(0, y, FO.roughOffset)
+        local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
+        if not (hum and hum.Sit) then
+            BnnToTarget(boat.VehicleSeat.CFrame)
+        else
+            pcall(PhongSea.ManageTween, boat.VehicleSeat, goal, 350, "TweenBoat")
+        end
+        return true
+    end
+
+    local function DangerLevel()
+        local ok, visible, text = pcall(function()
+            local d = lp.PlayerGui.Main.Compass.Frame.DangerLevel
+            return d.Visible, d.TextLabel.Text
+        end)
+        if ok and visible then return tonumber(text) end
+        return nil
+    end
+
+    local function DojoDone() FO.belt = nil end
+    local function DojoOn() return FO.on.dojo end
+
+    local function DojoStep()
+        local belt = FO.belt
+        if not belt then
+            if Dist(DOJO_POS.Position) > 8 then
+                BnnToTarget(DOJO_POS)
+                return
+            end
+            local info = DojoRequest()
+            if not info or not info.Quest then
+                task.wait(1)
+                return
+            end
+            local q = info.Quest
+            if q.Progress >= q.Goal then
+                pcall(function() DojoRF():InvokeServer({ NPC = "Dojo Trainer", Command = "ClaimQuest" }) end)
+                task.wait(1)
+                return
+            end
+            if q.BeltName == "White" or q.BeltName == "Yellow" or q.BeltName == "Purple" or q.BeltName == "Red" then
+                FO.belt = { Name = q.BeltName, Kills = 0 }
+            elseif q.BeltName == "Green" then
+                FO.belt = { Name = "Green", Kills = 0, Progress = q.Progress }
+            else
+                WarnOnce("dojoEnough", "That's enough training for today... Come back tomorrow and we can continue. Hoặc đai này chưa hỗ trợ.", 15)
+                task.wait(5)
+            end
+            return
+        end
+
+        if belt.Name == "White" then
+            -- Giết 20 mob bằng quest thường của level hiện tại (TakeQuestLevel + GetNameDoubleQuest)
+            if belt.Kills >= 20 then DojoDone() return end
+            local okLv, level = pcall(function() return lp.Data.Level.Value end)
+            local quest = okLv and GetBestQuest(level) or nil
+            if not quest then WarnOnce("dojoNoQuest", "Dojo White: không tìm được quest hợp level", 10) task.wait(1) return end
+            if not HasQuest() then
+                local npcPos = typeof(quest.Pos) == "CFrame" and quest.Pos.Position or quest.Pos
+                if Dist(npcPos) > 8 then
+                    BnnToTarget(CFrame.new(npcPos) * CFrame.new(0, 4, 2), true)
+                else
+                    task.wait(2)
+                    pcall(function() RS.Remotes.CommF_:InvokeServer("StartQuest", tostring(quest.QuestName), quest.Id) end)
+                    task.wait(1)
+                end
+                return
+            end
+            local mobName = ActiveQuestMob() or quest.Mob
+            local _, mob = HuntMob({ mobName }, DojoOn, true)
+            if mob and not Alive(mob) then belt.Kills = belt.Kills + 1 end
+
+        elseif belt.Name == "Yellow" then
+            if belt.Kills >= 5 then DojoDone() return end
+            local target = DetectSeaTarget()
+            if not target then
+                SailRoughSea()
+                return
+            end
+            repeat
+                task.wait()
+                if PhongSea and PhongSea.TeleportSeaEvents then pcall(PhongSea.TeleportSeaEvents, target) end
+                local part = target:FindFirstChild("HumanoidRootPart") or target:FindFirstChild("Engine")
+                if part then AimAt(CFrame.new(part.Position.X, 40, part.Position.Z)) end
+                if target:FindFirstChildWhichIsA("Humanoid") then
+                    ClickM1(target, true)
+                elseif part and lp:DistanceFromCharacter(part.Position) < 400 then
+                    UseSkills(ALL_TIPS)
+                end
+                local hum = target:FindFirstChildWhichIsA("Humanoid")
+                local health = target:FindFirstChild("Health")
+            until not target.Parent or (hum and hum.Health <= 0) or (health and health.Value <= 0)
+                or not DojoOn() or Window.Destroyed
+            belt.Kills = belt.Kills + 1
+
+        elseif belt.Name == "Purple" then
+            if belt.Kills >= 3 then DojoDone() return end
+            local names = (PhongGU and PhongGU.A_EliteNames) or { "Deandre", "Urban", "Diablo" }
+            local elite = FindBoss(names)
+            if not elite then
+                if tick() - FO.lastElite > 10 then
+                    FO.lastElite = tick()
+                    pcall(function() RS.Remotes.CommF_:InvokeServer("EliteHunter") end)
+                end
+                WarnOnce("eliteWait", "Waiting Elite Hunter spawn", 8)
+                task.wait(1)
+                return
+            end
+            local title, visible = QuestTitle()
+            if not string.find(title, elite.Name, 1, true) or not visible then
+                pcall(function() RS.Remotes.CommF_:InvokeServer("AbandonQuest") end)
+                pcall(function() RS.Remotes.CommF_:InvokeServer("EliteHunter") end)
+                task.wait(1)
+            else
+                Fight(elite, DojoOn, false)
+                if not Alive(elite) then belt.Kills = belt.Kills + 1 end
+            end
+
+        elseif belt.Name == "Green" then
+            -- Ở lại Rough Sea mức nguy hiểm 6 đủ số giây quest yêu cầu
+            if DangerLevel() == 6 then
+                local started = tick()
+                repeat task.wait() until tick() - started >= (belt.Progress or 0) or not DangerLevel() or not DojoOn() or Window.Destroyed
+                DojoDone()
+            else
+                SailRoughSea()
+            end
+
+        elseif belt.Name == "Red" then
+            if belt.Kills > 0 then DojoDone() return end
+            local shark = FindBoss("Terrorshark")
+            if not shark then
+                SailRoughSea()
+                return
+            end
+            repeat
+                task.wait()
+                if PhongSea and PhongSea.TeleportSeaEvents then pcall(PhongSea.TeleportSeaEvents, shark) end
+                local hrp = shark:FindFirstChild("HumanoidRootPart")
+                if hrp then AimAt(CFrame.new(hrp.Position.X, 40, hrp.Position.Z)) end
+                if shark:FindFirstChildWhichIsA("Humanoid") then
+                    ClickM1(shark, true)
+                elseif hrp and lp:DistanceFromCharacter(hrp.Position) < 400 then
+                    UseSkills(ALL_TIPS)
+                end
+                local hum = shark:FindFirstChildWhichIsA("Humanoid")
+            until not shark.Parent or (hum and hum.Health <= 0) or not DojoOn() or Window.Destroyed
+            belt.Kills = belt.Kills + 1
+        end
+    end
+
+    -- =====================================================
+    -- Giao diện
+    -- =====================================================
+    local function AddToggle(section, key, name, desc, onStart)
+        local ctl = section:CreateToggle({
+            Name = name, Default = false,
+            Callback = function(on)
+                FO.on[key] = on == true
+                if FO.on[key] then
+                    if onStart and onStart() == false then return end
+                else
+                    if key == "dojo" then FO.belt = nil end
+                    StopMoving()
+                end
+            end,
+        })
+        if desc then section:CreateLabel({ Name = "   " .. desc }) end
+        FO.toggles[key] = ctl
+        return ctl
+    end
+
+    -- Công tắc chỉ đổi cờ cấu hình, không chạy vòng
+    local function AddFlag(section, name, field, desc)
+        section:CreateToggle({
+            Name = name, Default = false,
+            Callback = function(on) FO[field] = on == true end,
+        })
+        if desc then section:CreateLabel({ Name = "   " .. desc }) end
+    end
+
+    local function AddButton(section, name, callback)
+        local function run()
+            local ok, err = pcall(callback)
+            if not ok then Notify(name .. ": lỗi " .. tostring(err)) end
+        end
+        local made = false
+        if type(section.CreateActionButton) == "function" then
+            made = pcall(function()
+                section:CreateActionButton({ Name = name, Callback = run, Height = 30, ButtonWidth = 72, ButtonHeight = 22, TextSize = 11 })
+            end)
+        end
+        if not made then section:CreateButton({ Name = name, Callback = run }) end
+    end
+
+    local function AddMulti(section, name, options, onChange)
+        if #options == 0 then
+            section:CreateLabel({ Name = "   " .. name .. ": (chưa có dữ liệu ở Sea này)" })
+            return
+        end
+        if type(section.CreateMultiSelectionBox) == "function" then
+            section:CreateMultiSelectionBox({
+                Name = name, Options = options, Height = 170,
+                Callback = function(list)
+                    local set = {}
+                    for _, o in ipairs(list) do set[o] = true end
+                    onChange(set)
+                end,
+            })
+            return
+        end
+        local set = {}
+        for _, o in ipairs(options) do
+            section:CreateToggle({
+                Name = name .. ": " .. o, Default = false,
+                Callback = function(on) set[o] = on == true or nil onChange(set) end,
+            })
+        end
+    end
+
+    -- Tìm khung SelectionBox theo tiêu đề để thay bằng danh sách mới (thư viện không có SetOptions)
+    local function FindBoxHolder(title)
+        local roots = {}
+        pcall(function() if gethui then table.insert(roots, gethui()) end end)
+        table.insert(roots, game:GetService("CoreGui"))
+        table.insert(roots, lp:FindFirstChildOfClass("PlayerGui"))
+        for _, root in ipairs(roots) do
+            for _, d in ipairs(root:GetDescendants()) do
+                if d.Name == "SelectionBox" and d:IsA("Frame") then
+                    local header = d:FindFirstChild("SelectionHeader")
+                    if header then
+                        for _, t in ipairs(header:GetDescendants()) do
+                            if t:IsA("TextLabel") and string.find(t.Text, title, 1, true) then return d end
+                        end
+                    end
+                end
+            end
+        end
+        return nil
+    end
+
+    -- ----- Event Easter -----
+    local EasterSection = FarmOtherTab:CreateSection("Event Easter")
+    AddButton(EasterSection, "Open Easter Shop", function()
+        require(RS.Controllers.UI.EventShop):Open("Easter2026")
+    end)
+    AddToggle(EasterSection, "egg", "Auto Collect Egg Easter", nil, function()
+        RunLoop("egg", 0.03, EggStep)
+    end)
+
+    -- ----- Quest Dragon -----
+    local DragonSection = FarmOtherTab:CreateSection("Quest Dragon")
+    AddToggle(DragonSection, "dojo", "Auto Quest Dojo Trainer",
+        "đai White/Yellow/Purple/Green/Red, cần Sea 3. Yellow, Green, Red tự mua thuyền ở Tiki Outpost", function()
+        if not Gate("dojo", "Auto Quest Dojo Trainer", SEA3_IDS, "Sea 3") then return false end
+        FO.belt = nil
+        pcall(SkillApi.EnsureAimHook)
+        RunLoop("dojo", 0.05, DojoStep)
+    end)
+    AddToggle(DragonSection, "hunter", "Auto Quest Dragon Hunter", "nhận quest Dragon Hunter và làm tới khi xong, cần Sea 3", function()
+        if not Gate("hunter", "Auto Quest Dragon Hunter", SEA3_IDS, "Sea 3") then return false end
+        if not (PhongVolcano and PhongVolcano.DragonHunterStep) then
+            Notify("Thiếu hàm Dragon Hunter của tab Volcano Event")
+            TurnOff("hunter")
+            return false
+        end
+        pcall(SkillApi.EnsureAimHook)
+        RunLoop("hunter", 0.1, function()
+            PhongVolcano.DragonHunterStep(function() return FO.on.hunter end)
+        end)
+    end)
+
+    -- ----- Attack All Mobs -----
+    local AttackSection = FarmOtherTab:CreateSection("Attack All Mobs")
+    AddToggle(AttackSection, "attackAll", "Auto Attack All Mob and Boss", nil, function()
+        RunLoop("attackAll", 0.03, AttackAllStep)
+    end)
+
+    -- ----- Berry -----
+    local BerrySection = FarmOtherTab:CreateSection("Berry")
+    AddFlag(BerrySection, "Hop Find Berry", "berryHop")
+    AddToggle(BerrySection, "berry", "Auto Collect Berry", nil, function()
+        RunLoop("berry", 0.1, BerryStep)
+    end)
+
+    -- ----- Farm Chest -----
+    local ChestSection = FarmOtherTab:CreateSection("Farm Chest")
+    ChestSection:CreateSlider({
+        Name = "Value Collect Chest to Hop", Min = 0, Max = 100, Default = 20,
+        Callback = function(v) FO.chestHop = math.floor(v) end,
+    })
+    AddFlag(ChestSection, "Auto Chest Hop", "chestHopOn")
+    AddFlag(ChestSection, "Use Method Teleport", "chestTp")
+    AddToggle(ChestSection, "chest", "Auto Chest", nil, function()
+        FO.chestCount = 0
+        RunLoop("chest", 0.1, ChestStep)
+    end)
+
+    -- ----- Raid Law -----
+    local LawSection = FarmOtherTab:CreateSection("Raid Law")
+    AddToggle(LawSection, "law", "Auto Buy Chip and Attack Law", nil, function()
+        RunLoop("law", 0.03, LawStep)
+    end)
+
+    -- ----- Farm Observation -----
+    local ObsSection = FarmOtherTab:CreateSection("Farm Observation")
+    AddToggle(ObsSection, "obs2", "Auto UP Observation V2", nil, function()
+        RunLoop("obs2", 0.1, ObservationV2Step)
+    end)
+    AddToggle(ObsSection, "obs", "Farm Observation", nil, function()
+        RunLoop("obs", 0.1, FarmObservationStep)
+    end)
+    ObsSection:CreateToggle({
+        Name = "Farm Observation [ Hop Server ]", Default = false,
+        Callback = function(on)
+            FO.obsHop = on == true
+            if on and not FO.on.obs then Notify("Turn On Farm Observation plz") end
+        end,
+    })
+
+    -- ----- Auto Kill Mob -----
+    local KillSection = FarmOtherTab:CreateSection("Auto Kill Mob")
+    AddMulti(KillSection, "Select Mob", TableMob(), function(set) FO.mobs = set end)
+    AddToggle(KillSection, "killMob", "Kill Mob", nil, function()
+        RunLoop("killMob", 0.1, KillMobStep)
+    end)
+
+    -- ----- Auto Boss -----
+    local BossSection = FarmOtherTab:CreateSection("Auto Boss")
+    local function BuildBossBox()
+        return BossSection:CreateSelectionBox({
+            Name = "Select Boss", Options = TableBoss(), Placeholder = "Select Boss", Height = 140,
+            Callback = function(o) FO.boss = o end,
+        })
+    end
+    BuildBossBox()
+    AddButton(BossSection, "Refresh Boss", function()
+        local old = FindBoxHolder("Select Boss")
+        if not old then
+            Notify("Không tìm thấy khung Select Boss để làm mới. Boss hiện có: " .. #TableBoss())
+            return
+        end
+        local order = old.LayoutOrder
+        old.Name = "SelectionBoxOld"
+        BuildBossBox()
+        local new = FindBoxHolder("Select Boss")
+        if new then new.LayoutOrder = order end
+        old:Destroy()
+    end)
+    AddToggle(BossSection, "boss", "Kill Boss", nil, function()
+        RunLoop("boss", 0.03, BossStep)
+    end)
+    BossSection:CreateToggle({
+        Name = "Kill All Boss", Default = false,
+        Callback = function(on)
+            FO.bossAll = on == true
+            if on and not FO.on.boss then Notify("Turn On Kill Boss plz") end
+        end,
+    })
+    AddFlag(BossSection, "Hop Server Find Boss", "bossHop")
+end
+
+-- =====================================================
 -- TAB: ESP — port từ vxeze (Esp.lua): ESP Player / ESP Island / ESP Berry / ESP Fruit
 --   * Vẽ bằng Drawing API của executor; thiếu Drawing thì báo và bỏ qua.
 --   * Khác bản gốc: không gắn IntValue "Ignored" vào object của game, thay bằng bảng theo dõi riêng;
@@ -8467,6 +9741,461 @@ do
     EspSection:CreateToggle({ Name = "ESP Fruit",  Default = false, Callback = function(on) SetEsp("fruit", on) end })
 end
 
+
+-- =====================================================
+-- TAB: SETTING — port từ Banana Cat (DevxBananaCat), page "Setting" (21297-21560) + Fast Attack (21735-21810)
+--   Settings   White Screen, Black Screen, Remove Notifications, Auto rejoin Disconnect, Boost Fps, Toggle GUI
+--   Fast Attack, Super Fast Attack (banana đặt trong section Setting Auto Farm; ở đây gom vào tab này)
+-- Chưa port:
+--   * Copy Config và Auto Load Script: banana dựa vào file cấu hình + key của riêng nó. Hub này có PhongSave riêng nên bỏ hai mục này.
+-- Khác bản gốc:
+--   * Black Screen dùng một ScreenGui đen của hub (banana dùng khung K có sẵn trong UI của nó); bảng hub được nâng
+--     DisplayOrder lên trên khung đen để vẫn bấm tắt được. Đóng hub thì tự trả lại màn hình.
+--   * Toggle GUI: phím mặc định LeftControl như banana, có thêm hộp chọn phím; bật/tắt ScreenGui của hub.
+--   * Auto rejoin Disconnect: banana nhét trong vòng lặp ở dòng 5869; ở đây là vòng riêng, đợi 10 giây giữa hai lần rejoin.
+--   * Super Fast Attack và Fast Attack gọi cùng một hàm bên banana. Super chỉ bật thêm Fast Attack, đúng như bản gốc.
+--   * Fast Attack chạy vòng lặp riêng chỉ khi có công tắc bật, không chạy ngầm mãi.
+--   * Cài đặt lưu qua PhongSave (khung bọc ngay sau khi tạo Window).
+-- Bọc trong do ... end để không ăn thêm biến local của file chính.
+-- =====================================================
+do
+    local RunService   = game:GetService("RunService")
+    local UIS          = game:GetService("UserInputService")
+    local StarterGui   = game:GetService("StarterGui")
+    local Lighting     = game:GetService("Lighting")
+    local RS           = game:GetService("ReplicatedStorage")
+    local CoreGui      = game:GetService("CoreGui")
+    local TeleportS    = game:GetService("TeleportService")
+
+    SettingTab = Window:CreateTab("Setting") -- biến global: hub sát giới hạn 200 biến local, đứng dưới tab ESP
+
+    local ST = {
+        white = false, black = false, noNoti = false, rejoin = false, boost = false,
+        fast = false, super = false, guiKey = Enum.KeyCode.LeftControl,
+        blackGui = nil, guiVisible = true, notiHooked = false, boostHooked = false,
+    }
+
+    local function Notify(text)
+        pcall(function() Window:Notify({ Title = "PhongdzHub", Content = text, Duration = 4 }) end)
+    end
+
+    -- ---------- White Screen / Black Screen ----------
+    local function Set3D(on) pcall(function() RunService:Set3dRenderingEnabled(on) end) end
+
+    local function BlackGui()
+        if ST.blackGui and ST.blackGui.Parent then return ST.blackGui end
+        local gui = Instance.new("ScreenGui")
+        gui.Name = "PhongBlackScreen"
+        gui.ResetOnSpawn = false
+        gui.IgnoreGuiInset = true
+        gui.DisplayOrder = 5
+        gui.Enabled = false
+        local frame = Instance.new("Frame")
+        frame.Size = UDim2.fromScale(1, 1)
+        frame.BackgroundColor3 = Color3.new(0, 0, 0)
+        frame.BorderSizePixel = 0
+        frame.Active = false
+        frame.Parent = gui
+        gui.Parent = lp:WaitForChild("PlayerGui")
+        ST.blackGui = gui
+        return gui
+    end
+
+    local function ApplyBlack(on)
+        local gui = BlackGui()
+        gui.Enabled = on
+        Set3D(not on)
+        pcall(function() StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.All, not on) end)
+        -- bảng hub nằm trên khung đen để còn bấm tắt
+        pcall(function() Window.ScreenGui.DisplayOrder = on and 10 or 0 end)
+    end
+
+    -- Đóng hub khi đang bật màn hình trắng/đen thì trả lại màn hình
+    task.spawn(function()
+        repeat task.wait(0.5) until Window.Destroyed
+        if ST.white or ST.black then
+            Set3D(true)
+            pcall(function() StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.All, true) end)
+        end
+        if ST.blackGui then pcall(function() ST.blackGui:Destroy() end) end
+    end)
+
+    -- ---------- Remove Notifications ----------
+    -- Banana ghi đè Notification.Dead / Notification.Display của game; chỉ ghi đè một lần, cờ ST.noNoti quyết định.
+    local function HookNotifications()
+        if ST.notiHooked then return end
+        local ok, err = pcall(function()
+            local mod = require(RS:WaitForChild("Notification", 10))
+            local getups = getgenv().getupvalues or (debug and debug.getupvalues)
+            local displayList = type(getups) == "function" and getups(mod.Display)[1] or nil
+            local oldDead, oldDisplay = mod.Dead, mod.Display
+            mod.Dead = function(n)
+                if ST.noNoti then return true end
+                return tick() - n.CreationTime > n.Duration
+            end
+            mod.Display = function(n)
+                if ST.noNoti then return true end
+                if displayList and type(displayList) == "table" and displayList.Add then
+                    if n.Displayed then return false end
+                    n.Displayed = true
+                    n.CreationTime = tick()
+                    n.Label.Visible = true
+                    displayList:Add(n)
+                    return true
+                end
+                return oldDisplay(n) -- không lấy được danh sách hiển thị thì dùng hàm gốc
+            end
+            ST.notiHooked = true
+        end)
+        if not ok then Notify("Remove Notifications: không móc được module Notification (" .. string.sub(tostring(err), 1, 80) .. ")") end
+    end
+
+    -- ---------- Auto rejoin Disconnect ----------
+    local rejoinRunning = false
+    local function StartRejoin()
+        if rejoinRunning then return end
+        rejoinRunning = true
+        task.spawn(function()
+            local lastTry = 0
+            while ST.rejoin and not Window.Destroyed do
+                task.wait(1)
+                local ok, msg = pcall(function()
+                    local prompt = CoreGui.RobloxPromptGui.promptOverlay:FindFirstChild("ErrorPrompt")
+                    return prompt and prompt.MessageArea.ErrorFrame.ErrorMessage.Text or nil
+                end)
+                -- Có hộp lỗi và không phải lỗi Teleport thì vào lại đúng server cũ (banana 5869-5876)
+                if ok and msg and not string.find(msg, "Teleport") and tick() - lastTry > 10 then
+                    lastTry = tick()
+                    pcall(function() TeleportS:TeleportToPlaceInstance(game.PlaceId, game.JobId, lp) end)
+                end
+            end
+            rejoinRunning = false
+        end)
+    end
+
+    -- ---------- Boost Fps ----------
+    local function BoostDecor(d)
+        if d:IsA("Part") or d:IsA("UnionOperation") or d:IsA("CornerWedgePart") or d:IsA("TrussPart") then
+            d.Material = Enum.Material.Plastic
+            d.Reflectance = 0
+        elseif d:IsA("Decal") or d:IsA("Texture") then
+            d.Transparency = 1
+        elseif d:IsA("ParticleEmitter") or d:IsA("Trail") then
+            if not (d.Parent and d.Parent.Name == "RelicFire") then d.Lifetime = NumberRange.new(0) end
+        elseif d:IsA("Explosion") then
+            d.BlastPressure = 1
+            d.BlastRadius = 1
+        elseif d:IsA("Fire") or d:IsA("SpotLight") or d:IsA("Smoke") or d:IsA("Sparkles") then
+            d.Enabled = false
+        elseif d:IsA("MeshPart") then
+            d.Material = Enum.Material.Plastic
+            d.Reflectance = 0
+            pcall(function() d.TextureID = "rbxassetid://10385902758728956" end)
+        end
+    end
+
+    local function BoostFps()
+        local terrain = workspace:FindFirstChildOfClass("Terrain")
+        if terrain then
+            terrain.WaterWaveSize = 0
+            terrain.WaterWaveSpeed = 0
+            terrain.WaterReflectance = 0
+            terrain.WaterTransparency = 0
+        end
+        Lighting.GlobalShadows = false
+        Lighting.FogEnd = 9e9
+        Lighting.Brightness = 0
+        pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end)
+
+        local n = 0
+        for _, d in ipairs(game:GetDescendants()) do
+            pcall(BoostDecor, d)
+            n = n + 1
+            if n % 400 == 0 then task.wait() end
+        end
+        for _, e in ipairs(Lighting:GetChildren()) do
+            if e:IsA("BlurEffect") or e:IsA("SunRaysEffect") or e:IsA("ColorCorrectionEffect")
+                or e:IsA("BloomEffect") or e:IsA("DepthOfFieldEffect") then
+                e.Enabled = false
+            end
+        end
+
+        -- Map và kho Unloaded: ép vật liệu SmoothPlastic, xoá Texture không có Offset (banana 21487-21525)
+        task.wait(1)
+        local roots = {}
+        local map = workspace:FindFirstChild("Map")
+        if map then table.insert(roots, map) end
+        local unloaded = RS:FindFirstChild("Unloaded")
+        if unloaded then table.insert(roots, unloaded) end
+        local clock, last = os.clock(), os.clock()
+        for _, root in ipairs(roots) do
+            for _, d in ipairs(root:GetDescendants()) do
+                if d:IsA("BasePart") then
+                    d.Material = Enum.Material.SmoothPlastic
+                elseif d:IsA("Texture") and not d:GetAttribute("Offset") then
+                    d:Destroy()
+                end
+                if os.clock() - last > 0.008 then
+                    task.wait()
+                    last = os.clock()
+                end
+            end
+        end
+        pcall(function() lp.PlayerScripts.OptimizerClientActor:SendMessage("Optimize", true) end)
+        Notify("Boost Fps: xong")
+    end
+
+    -- Hiệu ứng mới sinh ra trong _WorldOrigin cũng bị làm nhẹ (banana 21528-21571)
+    local function HookWorldOrigin()
+        if ST.boostHooked then return end
+        local origin = workspace:FindFirstChild("_WorldOrigin")
+        if not origin then return end
+        ST.boostHooked = true
+        origin.DescendantAdded:Connect(function(d)
+            if not ST.boost then return end
+            pcall(function()
+                if d:IsA("Part") or d:IsA("UnionOperation") or d:IsA("CornerWedgePart") or d:IsA("TrussPart") then
+                    d.Transparency = 1
+                    d.Material = Enum.Material.Plastic
+                    d.Reflectance = 0
+                elseif d:IsA("Decal") or d:IsA("Texture") then
+                    d.Transparency = 1
+                elseif d:IsA("ParticleEmitter") or d:IsA("Trail") then
+                    if not (d.Parent and d.Parent.Name == "RelicFire") then
+                        d.Enabled = false
+                        d.Lifetime = NumberRange.new(0)
+                    end
+                elseif d:IsA("Explosion") then
+                    d.BlastPressure = 1
+                    d.BlastRadius = 1
+                elseif d:IsA("Fire") or d:IsA("SpotLight") or d:IsA("Smoke") or d:IsA("Sparkles") then
+                    d.Enabled = false
+                elseif d:IsA("MeshPart") then
+                    d.Transparency = 1
+                    d.Material = Enum.Material.Plastic
+                    d.Reflectance = 0
+                end
+            end)
+        end)
+    end
+
+    -- ---------- Toggle GUI ----------
+    local KEYS = {
+        LeftControl = Enum.KeyCode.LeftControl, RightControl = Enum.KeyCode.RightControl,
+        RightShift = Enum.KeyCode.RightShift, RightAlt = Enum.KeyCode.RightAlt,
+        Insert = Enum.KeyCode.Insert, Home = Enum.KeyCode["Home"], End = Enum.KeyCode["End"],
+        Delete = Enum.KeyCode.Delete, K = Enum.KeyCode.K, F1 = Enum.KeyCode.F1,
+    }
+    local KEY_ORDER = { "LeftControl", "RightControl", "RightShift", "RightAlt", "Insert", "Home", "End", "Delete", "K", "F1" }
+
+    UIS.InputBegan:Connect(function(input, processed)
+        if processed or Window.Destroyed then return end
+        if input.KeyCode == ST.guiKey then
+            ST.guiVisible = not ST.guiVisible
+            pcall(function() Window.ScreenGui.Enabled = ST.guiVisible end)
+        end
+    end)
+
+    -- ---------- Fast Attack / Super Fast Attack ----------
+    local CombatFW, fastRunning = nil, false
+    pcall(function()
+        local old = require(lp.PlayerScripts.CombatFramework)
+        local getups = getgenv().getupvalues or (debug and debug.getupvalues)
+        if type(getups) == "function" then
+            local ups = getups(old)
+            CombatFW = ups and ups[2]
+        end
+    end)
+    pcall(function()
+        local shaker = require(RS.Util.CameraShaker)
+        if shaker and shaker.Stop then shaker:Stop() end
+    end)
+
+    local function FastAttackOnce()
+        local controller = CombatFW and CombatFW.activeController
+        if not controller then return end
+        pcall(function()
+            controller.hitboxMagnitude = 55
+            controller.timeToNextAttack = 0
+            controller.attacking = false
+            controller.increment = 3
+            controller.blocking = false
+            controller.timeToNextBlock = 0
+            if controller.attack then controller:attack() end
+            local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
+            if hum then hum.Sit = false end
+        end)
+    end
+
+    local fastWarned = false
+    local function StartFast()
+        if fastRunning then return end
+        if not CombatFW and not fastWarned then
+            fastWarned = true
+            Notify("Fast Attack: không lấy được CombatFramework, executor cần hỗ trợ getupvalues")
+        end
+        fastRunning = true
+        task.spawn(function()
+            while (ST.fast or ST.super) and not Window.Destroyed do
+                FastAttackOnce()
+                task.wait()
+            end
+            fastRunning = false
+        end)
+    end
+
+    -- ---------- Giao diện ----------
+    local Section = SettingTab:CreateSection("Settings")
+
+    Section:CreateToggle({
+        Name = "White Screen", Default = false,
+        Callback = function(on)
+            ST.white = on == true
+            Set3D(not ST.white)
+        end,
+    })
+
+    Section:CreateToggle({
+        Name = "Black Screen", Default = false,
+        Callback = function(on)
+            ST.black = on == true
+            ApplyBlack(ST.black)
+        end,
+    })
+
+    Section:CreateToggle({
+        Name = "Remove Notifications", Default = false,
+        Callback = function(on)
+            ST.noNoti = on == true
+            if ST.noNoti then HookNotifications() end
+        end,
+    })
+
+    Section:CreateToggle({
+        Name = "Auto rejoin Disconnect", Default = false,
+        Callback = function(on)
+            ST.rejoin = on == true
+            if ST.rejoin then StartRejoin() end
+        end,
+    })
+
+    Section:CreateToggle({
+        Name = "Boost Fps", Default = false,
+        Callback = function(on)
+            ST.boost = on == true
+            if ST.boost then
+                HookWorldOrigin()
+                task.spawn(BoostFps)
+            end
+        end,
+    })
+    Section:CreateLabel({ Name = "   tắt công tắc không khôi phục lại đồ hoạ, như bản gốc" })
+
+    Section:CreateSelectionBox({
+        Name = "Toggle GUI Key", Options = KEY_ORDER, Default = "LeftControl",
+        Placeholder = "Toggle GUI Key", Height = 150,
+        Callback = function(o) if o and KEYS[o] then ST.guiKey = KEYS[o] end end,
+    })
+    Section:CreateLabel({ Name = "   bấm phím này để ẩn / hiện bảng hub" })
+
+    -- Section "Config": khoá lưu của công tắc đầu phải khớp PhongSave.AutoKey() ("Setting/Config/Load Saved Toggles on Start")
+    local ConfigSection = SettingTab:CreateSection("Config")
+    ConfigSection:CreateToggle({
+        Name = "Load Saved Toggles on Start", Default = PhongSave.AutoRestore(),
+        Callback = function() end,
+    })
+    ConfigSection:CreateLabel({ Name = "   bật: mở hub lên là tự bật lại các công tắc đã lưu. Slider và hộp chọn luôn được nạp lại" })
+    -- Auto Load Script (banana 21412-21420, 21556-21570): chạy lại script sau mỗi lần teleport / hop server.
+    -- Banana nhét sẵn loader của nó; hub này không biết nó được tải từ đâu nên cần ô nhập nguồn:
+    --   * link http(s)  → loadstring(game:HttpGet(link))
+    --   * tên file      → loadstring(readfile(tên file)) (file nằm trong thư mục workspace của executor)
+    -- queue_on_teleport được gọi mỗi lần bắt đầu teleport (TeleportState.Started) nên mỗi lần hop chỉ có một bản được xếp hàng.
+    local AL = { on = false, hooked = false, source = PhongSave.GetValue("Setting/Config/Script Source", "") }
+    local SRC_KEY = "Setting/Config/Script Source"
+    local queueFn = (syn and syn.queue_on_teleport) or queue_on_teleport or (fluxus and fluxus.queue_on_teleport)
+
+    local function BuildQueueCode(src)
+        local isUrl = string.match(src, "^https?://") ~= nil
+        local fetch = isUrl and string.format("game:HttpGet(%q)", src) or string.format("readfile(%q)", src)
+        return string.format("repeat task.wait() until game:IsLoaded()\nlocal ok, err = pcall(function() loadstring(%s)() end)\nif not ok then warn('[PhongdzHub] Auto Load Script: ' .. tostring(err)) end", fetch)
+    end
+
+    local function QueueNow()
+        if not AL.on or AL.source == "" or not queueFn then return end
+        pcall(queueFn, BuildQueueCode(AL.source))
+    end
+
+    local function HookTeleport()
+        if AL.hooked then return end
+        AL.hooked = true
+        lp.OnTeleport:Connect(function(state)
+            if state == Enum.TeleportState.Started then QueueNow() end
+        end)
+    end
+
+    ConfigSection:CreateTextbox({
+        Name = "Script URL or file", Placeholder = "link raw hoặc tên file trong workspace",
+        Default = AL.source,
+        Callback = function(text)
+            AL.source = string.gsub(tostring(text or ""), "^%s+", ""):gsub("%s+$", "")
+            PhongSave.SetValue(SRC_KEY, AL.source)
+        end,
+    })
+    local autoLoadToggle
+    autoLoadToggle = ConfigSection:CreateToggle({
+        Name = "Auto Load Script", Default = false,
+        Callback = function(on)
+            AL.on = on == true
+            if not AL.on then return end
+            if not queueFn then
+                Notify("Auto Load Script: executor không có queue_on_teleport")
+                task.defer(function() pcall(function() autoLoadToggle:Set(false) end) end)
+                return
+            end
+            if AL.source == "" then
+                Notify("Auto Load Script: nhập link script hoặc tên file trước")
+                task.defer(function() pcall(function() autoLoadToggle:Set(false) end) end)
+                return
+            end
+            HookTeleport()
+        end,
+    })
+    ConfigSection:CreateLabel({ Name = "   tự chạy lại hub sau khi teleport / hop server. Tắt công tắc chỉ dừng các lần sau" })
+    ConfigSection:CreateButton({
+        Name = "Reset Saved Config",
+        Callback = function()
+            PhongSave.Reset()
+            Notify("Đã xoá cài đặt đã lưu. Mở lại hub để về mặc định")
+        end,
+    })
+    ConfigSection:CreateLabel({ Name = PhongSave.CanSave()
+        and ("   lưu tự động tại " .. PhongSave.File())
+        or "   executor không có writefile/readfile nên không lưu được" })
+
+    local FastSection = SettingTab:CreateSection("Fast Attack")
+
+    local fastToggle = FastSection:CreateToggle({
+        Name = "Fast Attack", Default = false,
+        Callback = function(on)
+            ST.fast = on == true
+            if ST.fast or ST.super then StartFast() end
+        end,
+    })
+    FastSection:CreateLabel({ Name = "   Banana Cat historical Fast Attack" })
+
+    FastSection:CreateToggle({
+        Name = "Super Fast Attack", Default = false,
+        Callback = function(on)
+            ST.super = on == true
+            if ST.super then
+                ST.fast = true
+                pcall(function() fastToggle:Set(true) end)
+                StartFast()
+            end
+        end,
+    })
+    FastSection:CreateLabel({ Name = "   Banana Cat historical Super Fast Attack, tự bật luôn Fast Attack" })
+end
 
 -- =====================================================
 -- TAB: STACK FARM — port từ Banana Cat (DevxBananaCat), tab "Stack Farming" (7751-7990) + vòng chạy chính (8386-8946)
@@ -12280,6 +14009,17 @@ function GU.UpgradeGunStep() GU.D_AutoUpgrade("Gun") end
 end
 
 -- STARTUP
+-- Khôi phục cài đặt đã lưu sau khi mọi tab dựng xong (PhongSave ở ngay sau khi tạo Window)
+task.spawn(function()
+    task.wait(1.5)
+    local ok, n = pcall(PhongSave.Restore)
+    if ok and n and n > 0 then
+        pcall(function()
+            Window:Notify({ Title = "PhongdzHub", Content = "Đã nạp lại " .. n .. " công tắc đã lưu", Duration = 4 })
+        end)
+    end
+end)
+
 task.delay(0.8, function()
     Window:Notify({
         Title = "PhongdzHub",
