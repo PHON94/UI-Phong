@@ -57,13 +57,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-                OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {2, 1, 2, 2, 2, 2},
-    TabBatchDelay       = 10,
-    TabRevealStagger    = 10,
 })
 
 -- =====================================================
@@ -12866,6 +12859,20 @@ function GU.A_TrialReply(side, reply)
     GU.A_NotifyOnce("cdkTrial" .. side, "CDK StartTrial " .. side .. " -> " .. string.sub(text, 1, 120), 10)
 end
 
+-- Thử nghiệm (không có trong banana / vxeze): StartTrial trả nil và quest không chuyển sang trạng thái âm nghĩa là
+-- server không bắt đầu trial. Theo wiki, quest CDK bắt đầu bằng cách nói chuyện với Crypt Master ở đồi sau Mansion rồi
+-- đồng ý vào hầm; script cũ không có bước này. Bay tới NPC đó để xem server có trả lời khác không. Không gọi remote nào khác.
+function GU.A_GoCryptMaster()
+    local npc = GU.FindNpc("Crypt Master")
+    local hrp = npc and npc:FindFirstChild("HumanoidRootPart")
+    if not hrp then
+        GU.A_NotifyOnce("cdkCrypt", "CDK: server không bắt đầu trial và không thấy NPC Crypt Master (có thể chưa nạp map)", 10)
+        return
+    end
+    GU.A_NotifyOnce("cdkCrypt", "CDK: server không bắt đầu trial, đang bay tới Crypt Master", 10)
+    if GU.Dist(hrp.Position) > 8 then BnnToTarget(hrp.CFrame * CFrame.new(0, 0, 4)) end
+end
+
 function GU.CdkStep()
     local stillOn = function() return GU.on.cdk end
     -- Từ vxeze (28193-28203): đã có Cursed Dual Katana thì dừng và tắt công tắc
@@ -12971,12 +12978,16 @@ function GU.CdkStep()
             .. (handled and " (có bước làm)" or " (chưa có bước làm, chỉ gửi StartTrial)"), 10)
     end
     if good ~= 4 and good ~= -2 then
-        GU.A_TrialReply("Good", CommF:InvokeServer("CDKQuest", "StartTrial", "Good"))
+        local reply = CommF:InvokeServer("CDKQuest", "StartTrial", "Good")
+        GU.A_TrialReply("Good", reply)
+        if reply == nil and not (good == -3 or good == -4 or good == -5) then GU.A_GoCryptMaster() end
         if good == -3 then GU.B_QuestGood3()
         elseif good == -4 then GU.B_QuestGood4()
         elseif good == -5 then GU.B_QuestGood5() end
     else
-        GU.A_TrialReply("Evil", CommF:InvokeServer("CDKQuest", "StartTrial", "Evil"))
+        local reply = CommF:InvokeServer("CDKQuest", "StartTrial", "Evil")
+        GU.A_TrialReply("Evil", reply)
+        if reply == nil and not (evil == -3 or evil == -4 or evil == -5) then GU.A_GoCryptMaster() end
         if evil == -3 then
             GU.B_QuestEvil3()
         elseif evil == -4 then
