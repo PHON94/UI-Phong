@@ -1,6 +1,8 @@
 --[[
-    PhongUI Aurora Crystal v1.20
+    PhongUI Aurora Crystal v1.22
     UI-only library for Roblox Studio experiences you own or are authorized to develop.
+    v1.22: Improves tab navigation readability with clearer contrast, spacing, and active-state styling.
+    v1.21: Preserves each tab's scroll position when the window is minimized and restored.
     v1.20: Improves text readability with brighter muted labels and subtle dark text outlines.
     v1.19: Adds a multi-selection glass box for selecting multiple sea events.
     v1.18: Adds a collapsible multi-group Skill Selector UI with X/C/Z/V/F selection states.
@@ -981,7 +983,7 @@ function PhongUI:CreateWindow(options)
     local requestedWidth = math.clamp(tonumber(options.Width) or 600, 280, 600)
     local requestedHeight = math.clamp(tonumber(options.Height) or 390, 260, 390)
     local width, height = fitWindowSize(requestedWidth, requestedHeight)
-    local sidebarWidth = math.clamp(math.floor(width * 0.215), 72, 148)
+    local sidebarWidth = math.clamp(math.floor(width * 0.235), 82, 160)
     local title = tostring(options.Title or "PhongUI")
     local animateAurora = options.AuroraAnimation ~= false
     local liquidGlass = options.LiquidGlass ~= false
@@ -1221,6 +1223,60 @@ function PhongUI:CreateWindow(options)
 
     local minimized = false
 
+    -- Keep each tab's scroll offset when the whole window is hidden as a minimized icon.
+    -- CanvasPosition is captured before hiding and restored after the window's scale
+    -- animation finishes, once AutomaticCanvasSize has had time to settle.
+    local savedTabScrollPositions = {}
+    local scrollRestoreToken = 0
+
+    local function captureTabScrollPositions()
+        table.clear(savedTabScrollPositions)
+        for _, tab in ipairs(window.Tabs) do
+            if tab.Page and tab.Page.Parent then
+                savedTabScrollPositions[tab] = tab.Page.CanvasPosition
+            end
+        end
+    end
+
+    local function applySavedTabScrollPositions()
+        for tab, savedPosition in pairs(savedTabScrollPositions) do
+            local page = tab.Page
+            if page and page.Parent then
+                local canvasSize = page.AbsoluteCanvasSize
+                local windowSize = page.AbsoluteWindowSize
+                local maxX = math.max(0, canvasSize.X - windowSize.X)
+                local maxY = math.max(0, canvasSize.Y - windowSize.Y)
+                page.CanvasPosition = Vector2.new(
+                    math.clamp(savedPosition.X, 0, maxX),
+                    math.clamp(savedPosition.Y, 0, maxY)
+                )
+            end
+        end
+    end
+
+    local function restoreTabScrollPositions(openingAnimation)
+        scrollRestoreToken = scrollRestoreToken + 1
+        local token = scrollRestoreToken
+        task.spawn(function()
+            if openingAnimation then
+                task.wait(0.42)
+            end
+            if window.Destroyed or minimized or token ~= scrollRestoreToken then
+                return
+            end
+
+            RunService.RenderStepped:Wait()
+            applySavedTabScrollPositions()
+
+            -- A second pass covers UIListLayout / AutomaticCanvasSize recalculation
+            -- on devices where the page's absolute canvas updates one frame later.
+            task.wait(0.12)
+            if not window.Destroyed and not minimized and token == scrollRestoreToken then
+                applySavedTabScrollPositions()
+            end
+        end)
+    end
+
     -- The entrance sequence is one-shot, lightweight, and can be safely cancelled
     -- when the window is minimized or destroyed before the animation completes.
     local openingSequenceActive = false
@@ -1285,7 +1341,7 @@ function PhongUI:CreateWindow(options)
             tab.Button.BackgroundTransparency = 1
             if tab.ButtonScale then tab.ButtonScale.Scale = 0.9 end
             if tab.TextLabel then tab.TextLabel.TextTransparency = 1 end
-            tween(tab.Button, duration, { BackgroundTransparency = 0.2 }, Enum.EasingStyle.Sine)
+            tween(tab.Button, duration, { BackgroundTransparency = 0.08 }, Enum.EasingStyle.Sine)
             if tab.ButtonScale then
                 tween(tab.ButtonScale, duration + 0.08, { Scale = 1 }, Enum.EasingStyle.Back)
             end
@@ -1307,7 +1363,7 @@ function PhongUI:CreateWindow(options)
             tab.Deployed = true
             if tab.Button and tab.Button.Parent then
                 tab.Button.Visible = true
-                tab.Button.BackgroundTransparency = 0.2
+                tab.Button.BackgroundTransparency = 0.08
             end
             if tab.TextLabel then tab.TextLabel.TextTransparency = 0 end
             if tab.ButtonScale then tab.ButtonScale.Scale = 1 end
@@ -1425,7 +1481,7 @@ function PhongUI:CreateWindow(options)
         if window.Destroyed or not root.Parent then return end
 
         width, height = fitWindowSize(requestedWidth, requestedHeight)
-        sidebarWidth = math.clamp(math.floor(width * 0.215), 72, 148)
+        sidebarWidth = math.clamp(math.floor(width * 0.235), 82, 160)
 
         root.Size = UDim2.fromOffset(width, minimized and 57 or height)
         sidebar.Size = UDim2.new(0, sidebarWidth, 1, -24)
@@ -1671,6 +1727,10 @@ function PhongUI:CreateWindow(options)
 
         cancelDrag()
         if shouldMinimize then
+            -- Capture every tab, not only the active one, so switching tabs after
+            -- restoring the menu also returns each page to its previous position.
+            scrollRestoreToken = scrollRestoreToken + 1
+            captureTabScrollPositions()
             finishOpeningSequence(true)
         end
         minimized = shouldMinimize
@@ -1702,6 +1762,7 @@ function PhongUI:CreateWindow(options)
             tween(rootScale, 0.38, { Scale = 1 }, Enum.EasingStyle.Back)
             tween(root, 0.32, { BackgroundTransparency = glassTransparency }, Enum.EasingStyle.Sine)
             tween(rootStroke, 0.32, { Transparency = 0.2 }, Enum.EasingStyle.Sine)
+            restoreTabScrollPositions(true)
         end
     end
 
@@ -1796,17 +1857,18 @@ function PhongUI:CreateWindow(options)
         local tabButton = make("TextButton", {
             Name = "Tab_" .. tabName:gsub("%W", ""),
             AutoButtonColor = false,
-            BackgroundColor3 = theme.Surface,
-            BackgroundTransparency = tabStagingEnabled and 1 or 0.2,
-            Size = UDim2.new(1, 0, 0, 36),
+            BackgroundColor3 = theme.Surface2,
+            BackgroundTransparency = tabStagingEnabled and 1 or 0.08,
+            Size = UDim2.new(1, 0, 0, 40),
             Text = "",
             Visible = not tabStagingEnabled,
         }, sidebar)
-        corner(tabButton, 8)
+        corner(tabButton, 10)
         local tabOutline, tabGradient = applyGlass(tabButton, theme, {
-            BackgroundTransparency = 0.2,
-            Tint = 0.055 * glassIntensity,
-            StrokeTransparency = 0.7,
+            BackgroundTransparency = 0.08,
+            Tint = 0.045 * glassIntensity,
+            StrokeTransparency = 0.52,
+            Thickness = 1,
             Animated = false,
         })
         addGlassButtonFX(tabButton, theme, {
@@ -1814,16 +1876,17 @@ function PhongUI:CreateWindow(options)
             Gradient = tabGradient,
             TintBackground = false,
             Shine = true,
-            OutlineTransparency = 0.7,
-            HoverScale = 1.012,
+            OutlineTransparency = 0.52,
+            HoverScale = 1.018,
             PressScale = 0.985,
         })
         local tabButtonScale = make("UIScale", { Scale = tabStagingEnabled and 0.9 or 1 }, tabButton)
-        local tabText = textLabel(tabButton, tabName, 12, theme.Muted, Enum.Font.GothamMedium)
+        local tabText = textLabel(tabButton, tabName, 13, theme.Text:Lerp(theme.Muted, 0.28), Enum.Font.GothamMedium)
+        tabText.TextStrokeTransparency = 0.48
         if tabStagingEnabled then tabText.TextTransparency = 1 end
         tabText.ZIndex = tabButton.ZIndex + 2
-        tabText.Position = UDim2.fromOffset(10, 0)
-        tabText.Size = UDim2.new(1, -18, 1, 0)
+        tabText.Position = UDim2.fromOffset(12, 0)
+        tabText.Size = UDim2.new(1, -22, 1, 0)
 
         local indicator = make("Frame", {
             Name = "ActiveIndicator",
@@ -1857,14 +1920,18 @@ function PhongUI:CreateWindow(options)
                 existing.Page.Position = UDim2.fromOffset(10, 0)
                 existing.Indicator.Visible = false
                 existing.Indicator.Size = UDim2.fromOffset(3, 0)
-                tween(existing.Button, 0.22, { BackgroundColor3 = theme.Surface })
+                tween(existing.Button, 0.22, {
+                    BackgroundColor3 = theme.Surface:Lerp(theme.Surface2, 0.34),
+                    BackgroundTransparency = 0.08,
+                }, Enum.EasingStyle.Sine)
                 if existing.Outline and existing.Outline.Parent then
                     tween(existing.Outline, 0.22, {
                         Color = theme.Stroke,
-                        Transparency = 0.72,
+                        Transparency = 0.58,
                     }, Enum.EasingStyle.Sine)
                 end
-                existing.TextLabel.TextColor3 = theme.Muted
+                existing.TextLabel.TextColor3 = theme.Text:Lerp(theme.Muted, 0.28)
+                existing.TextLabel.Font = Enum.Font.GothamMedium
             end
 
             page.Visible = tab.Deployed == true
@@ -1873,14 +1940,18 @@ function PhongUI:CreateWindow(options)
             tween(page, 0.32, { Position = UDim2.fromOffset(0, 0) }, Enum.EasingStyle.Quint)
             tween(pageScale, 0.34, { Scale = 1 }, Enum.EasingStyle.Back)
             window.ActiveTab = tab
-            tween(tabButton, 0.24, { BackgroundColor3 = theme.Surface2 })
+            tween(tabButton, 0.24, {
+                BackgroundColor3 = theme.Accent:Lerp(theme.Surface2, 0.78),
+                BackgroundTransparency = 0.035,
+            }, Enum.EasingStyle.Sine)
             tween(tabOutline, 0.24, {
                 Color = theme.Accent,
-                Transparency = 0.18,
+                Transparency = 0.12,
             }, Enum.EasingStyle.Sine)
             tween(indicator, 0.28, { Size = UDim2.fromOffset(3, 20) }, Enum.EasingStyle.Back)
             indicator.Visible = true
-            tabText.TextColor3 = theme.Accent
+            tabText.TextColor3 = theme.Text
+            tabText.Font = Enum.Font.GothamBold
         end
 
         tab.TextLabel = tabText
@@ -4042,7 +4113,7 @@ function PhongUI:CreateWindow(options)
 end
 
 function PhongUI:GetVersion()
-    return "1.20-AuroraCrystal-TextContrast"
+    return "1.22-AuroraCrystal-TabReadability"
 end
 
 function PhongUI:GetThemes()
