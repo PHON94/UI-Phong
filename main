@@ -57,13 +57,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-    OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {2, 1, 2, 2, 2, 2},
-    TabBatchDelay       = 10,
-    TabRevealStagger    = 10,
 })
 
 -- =====================================================
@@ -12956,6 +12949,52 @@ function GU.A_CdkDoor()
     return false
 end
 
+-- Nhiệm vụ cuối của CDK, theo cdk_last_quest.lua (BloxKid): gọi Progress Good / Evil, StartTrial "Boss", rồi
+--   * có Cursed Skeleton Boss: cầm Yama (không có thì Tushita), bay lên trên đầu boss 20 studs và đánh tới khi boss chết
+--   * chưa có boss: bay tới điểm chờ gần cửa rồi tới Map.Turtle.Cursed.BossDoor
+-- Khác file gốc: file gốc không tự đánh (để hook CDK_Kill), ở đây dùng ClickM1 của hub; bay bằng BnnToTarget.
+GU.lastQuestAt = 0
+function GU.B_LastQuest()
+    local WAYPOINT = CFrame.new(-12318.193359375, 601.9518432617188, -6538.662109375)
+    if tick() - GU.lastQuestAt > 0.5 then
+        GU.lastQuestAt = tick()
+        CommF:InvokeServer("CDKQuest", "Progress", "Good")
+        CommF:InvokeServer("CDKQuest", "Progress", "Evil")
+        GU.A_TrialReply("Boss", CommF:InvokeServer("CDKQuest", "StartTrial", "Boss"))
+    end
+    local function GoTo(cf, radius, timeout)
+        local t0 = tick()
+        repeat
+            BnnToTarget(cf)
+            task.wait()
+        until not GU.on.cdk or Window.Destroyed or GU.Dist(cf.Position) <= radius or tick() - t0 > timeout
+    end
+    local enemies = workspace:FindFirstChild("Enemies")
+    local boss = enemies and enemies:FindFirstChild("Cursed Skeleton Boss")
+    if boss then
+        repeat
+            task.wait()
+            if GU.HasItem("Yama") then GU.EquipByName("Yama")
+            elseif GU.HasItem("Tushita") then GU.EquipByName("Tushita") end
+            local hrp = boss:FindFirstChild("HumanoidRootPart")
+            if hrp then
+                SizePart(boss)
+                BnnToTarget(hrp.CFrame * CFrame.new(0, 20, 0))
+                ClickM1(boss)
+            end
+        until not GU.on.cdk or Window.Destroyed or not boss.Parent or not GU.Alive(boss) or GU.HasItem("Cursed Dual Katana")
+    else
+        GoTo(WAYPOINT, 10, 15)
+        if not GU.on.cdk then return end
+        task.wait(0.5)
+        local map = workspace:FindFirstChild("Map")
+        local turtle = map and map:FindFirstChild("Turtle")
+        local cursed = turtle and turtle:FindFirstChild("Cursed")
+        local door = cursed and cursed:FindFirstChild("BossDoor")
+        if door then GoTo(door.CFrame, 10, 15) end
+    end
+end
+
 function GU.CdkStep()
     local stillOn = function() return GU.on.cdk end
     -- Từ vxeze (28193-28203): đã có Cursed Dual Katana thì dừng và tắt công tắc
@@ -13050,6 +13089,16 @@ function GU.CdkStep()
             end
         else
             fireproximityprompt(p3.ProximityPrompt)
+        end
+    end
+    -- Xong đủ 3 trial của cả Good lẫn Evil (cả hai >= 3) và chưa tới bước đặt bệ đá / boss của banana thì làm nhiệm vụ cuối
+    -- (cdk_last_quest.lua). Các trạng thái có số 4 (Pedestal1/2/3) vẫn do phần banana ở trên xử lý.
+    do
+        local g, e = tonumber(good), tonumber(evil)
+        if g and e and g >= 3 and e >= 3 and not pedestal and not (good == 4 and evil == 4) then
+            GU.A_NotifyOnce("cdkLast", "CDK: Good=" .. tostring(good) .. " Evil=" .. tostring(evil) .. ", làm nhiệm vụ cuối (Boss)", 10)
+            GU.B_LastQuest()
+            return
         end
     end
     -- Chọn nhánh theo tushita_cdk.lua / yama_cdk.lua. Giá trị -3, -4, -5 là trial đang chạy; 1, 2, 3 là số trial đã xong
