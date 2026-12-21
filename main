@@ -57,13 +57,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-  OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {2, 1, 2, 2, 2, 2},
-    TabBatchDelay       = 10,
-    TabRevealStagger    = 10,
 })
 
 -- =====================================================
@@ -321,10 +314,11 @@ local LocalPlayerTab = Window:CreateTab("Local Player")
 local SettingFarmTab = Window:CreateTab("Setting Farm")
 local SkillTab       = Window:CreateTab("Hold and Select Skill")
 local FarmingTab     = Window:CreateTab("Farming")
-FarmOtherTab = Window:CreateTab("Farming Other") -- biến global: hub sát giới hạn 200 biến local, đứng dưới tab Farming
 StackFarmTab = Window:CreateTab("Stack Farm") -- biến global: hub sát giới hạn 200 biến local
+FarmOtherTab = Window:CreateTab("Farming Other") -- biến global: hub sát giới hạn 200 biến local, đứng dưới tab Farming
 FruitRaidTab = Window:CreateTab("Fruits and Raid,Dunge") -- biến global, đứng sau Stack Farm như banana
 local SeaEventTab     = Window:CreateTab("Sea Event")
+LeviathanTab = Window:CreateTab("Leviathan") -- biến global: hub sát giới hạn 200 biến local, đứng ngay dưới Sea Event
 local V4Tab          = Window:CreateTab("V4")
 VolcanoTab = Window:CreateTab("Volcano Event") -- biến global: hub sát giới hạn 200 biến local, đứng dưới tab V4
 GetItemsTab = Window:CreateTab("Get and Upgrade Items") -- biến global: hub sát giới hạn 200 biến local
@@ -8078,7 +8072,742 @@ do
         StopAllBoatTweens = StopAllBoatTweens, DistanceToNearestIsland = DistanceToNearestIsland,
         Fly = Fly, IsSitting = IsSitting, SE = SE, TIKI_SPOT = TIKI_SPOT,
         DetectRoughSea = DetectRoughSea, TeleportSeaEvents = TeleportSeaEvents,
+        -- cho tab Leviathan
+        DetectSeaEvents = DetectSeaEvents, AutoUseSkillSeabeast = AutoUseSkillSeabeast, UseSkillGun = UseSkillGun,
+        SpamSkullGuitar = SpamSkullGuitar, SpamDragonstorm = SpamDragonstorm, FruitShootAt = FruitShootAt,
+        SetAim = SetAim, LoadGunIfNeeded = LoadGunIfNeeded,
     }
+end
+
+-- =====================================================
+-- TAB: LEVIATHAN — port từ Banana Cat (DevxBananaCat 13090-14130, section "Leviathan Event") và Vxeze (22153-23350)
+-- Bỏ qua: Webhook Find Leviathan / Webhook Destroy IDK.
+--   Section "Leviathan Event": Buy Spy, Teleport your boat to current Position, Auto Buy Spy, Auto Buy Boat Beast Hunter,
+--     Select Owner Boat Find Leviathan, Refresh Player, Multi Find Leviathan, Auto Find Leviathan, Auto Start Leviathan,
+--     Auto Destroy IDK, Auto Attack Leviathan, Attack Multi Segments Leviathan, Value Damage Multi Segments,
+--     Use Click M1 Fruit Leviathan, Use Click M1 Skull Guitar Leviathan, Auto Change Dragonstorm With Kill Leviathan (vxeze)
+--   Section "Frozen Heart": Select Owner Boat Beast Hunter Shoot Heart, Refresh Player, Use Your Boat Beast Hunter,
+--     Auto Fire Shoot Heart Leviathan
+--   Section "Frozen Dimension": Teleport Frozen Dimension, Tween Boat To Frozen Dimension
+--   Section "Drive Boat": Speed Boat Auto Drive, Drive Boat To Tiki, Drive Boat To Hydra
+-- Tab đứng ngay dưới Sea Event. Mỗi toggle chạy vòng riêng bằng PhongGU.Loop.
+-- Khác bản gốc:
+--   * Hàm thuyền và vũ khí Sea Event (ManageTween, SetBoatNoclip, DetectSeaEvents, TeleportSeaEvents, SpamDragonstorm,
+--     SpamSkullGuitar, UseSkillGun, AutoUseSkillSeabeast...) lấy từ tab Sea Event qua PhongSea.
+--   * "Will Back When over 10km", Use Dragonstorm / Skull Guitar / Fruit M1 For Sea Event dùng chung công tắc ở tab Sea Event.
+--   * Tính sát thương từng đốt: banana dùng 3 biến upvalue bị mất khi decompile, ở đây tự cộng phần chênh của DmgCounter.
+--   * Điều kiện "cách đảo >= 4000 studs" của banana gọi hàm không có trong file; dùng DistanceToNearestIsland (đơn vị 10 studs).
+--   * Chưa kiểm chứng trong game.
+-- =====================================================
+PhongLevi = { f = {}, owner = nil, heartOwner = nil, damage = 30000, driveSpeed = 300, lastCounter = 0 }
+do
+    local L = PhongLevi
+    local RS = ReplicatedStorage
+    local TweenService = game:GetService("TweenService")
+    local TIKI_DOCK = CFrame.new(-16204.0810546875, 9.0863618850708, 479.2259521484375)
+
+    local function GU() return PhongGU end
+    local function S() return PhongSea end
+    local function On(key) return function() return PhongGU.on[key] == true and not Window.Destroyed end end
+    local function Say(key, text) pcall(PhongGU.A_NotifyOnce, key, text, 6) end
+    local function Locs()
+        local o = workspace:FindFirstChild("_WorldOrigin")
+        return o and o:FindFirstChild("Locations")
+    end
+    local function FrozenDimension()
+        local l = Locs()
+        return l and l:FindFirstChild("Frozen Dimension")
+    end
+    local function StopTweens() pcall(S().StopAllBoatTweens) end
+
+    -- StatusCheckLeviathan (cache 3 giây)
+    local levText, levAt = "...", 0
+    local function LevStatus()
+        if not table.find({ 7449423635, 100117331123089 }, game.PlaceId) then return "..." end
+        if tick() - levAt < 3 then return levText end
+        levAt = tick()
+        local ok, r = pcall(function() return CommF:InvokeServer("InfoLeviathan", "1") end)
+        if not ok then levText = "..."
+        elseif r == -1 then levText = "I DONT KNOW"
+        elseif r == 5 then levText = "You can find leviathan now"
+        else levText = "Buy Find leviathan" end
+        return levText
+    end
+
+    -- checkboatFind: thuyền mà mình đang ngồi ở VehicleSeat
+    local function SittingBoat()
+        local hum = GU().Hum()
+        local boats = workspace:FindFirstChild("Boats")
+        if not boats or not hum or not hum.SeatPart or hum.SeatPart.Name ~= "VehicleSeat" then return nil end
+        for _, b in ipairs(boats:GetChildren()) do
+            if b:IsA("Model") and b:FindFirstChild("Owner") and b:FindFirstChild("VehicleSeat")
+                and b.VehicleSeat == hum.SeatPart and b:FindFirstChild("Humanoid") and b.Humanoid.Value > 0 then
+                return b
+            end
+        end
+        return nil
+    end
+    -- thuyền của một người chơi theo tên
+    local function BoatOf(name)
+        local boats = workspace:FindFirstChild("Boats")
+        if not boats or not name then return nil end
+        for _, b in ipairs(boats:GetChildren()) do
+            if b:IsA("Model") and b:FindFirstChild("Owner") and tostring(b.Owner.Value) == name
+                and b:FindFirstChild("Humanoid") and b.Humanoid.Value > 0 then
+                return b
+            end
+        end
+        return nil
+    end
+
+    local function Compass()
+        local ok, frame = pcall(function() return lp.PlayerGui.Main.Compass.Frame end)
+        return ok and frame or nil
+    end
+    local function DangerVisible()
+        local f = Compass()
+        return f ~= nil and f.DangerLevel.Visible == true
+    end
+
+    -- ======================= Buy Spy / Auto Buy Spy / Teleport boat =======================
+    function L.BuySpy()
+        local list = require(RS.DialoguesList)
+        require(RS.DialogueController):Start(list.Spy)
+    end
+    function L.TeleportBoatHere()
+        local boat = S().CheckBoat()
+        local hrp = GU().Hrp()
+        if boat and hrp then boat.VehicleSeat.CFrame = hrp.CFrame end
+    end
+    function L.AutoBuySpy()
+        if LevStatus() == "Buy Find leviathan" then
+            CommF:InvokeServer("InfoLeviathan", "1")
+            CommF:InvokeServer("InfoLeviathan", "2")
+        end
+    end
+
+    -- ======================= Auto Find Leviathan =======================
+    -- Đứng ở độ cao an toàn rồi tween thuyền ra xa tới khi Frozen Dimension xuất hiện (AutoFindLeviathan, banana 13135)
+    local function Far(y) return CFrame.new(-118834.515625, y, -78.9505844116211) * CFrame.new(0, 0, 99999999) end
+    local function Back(y) return CFrame.new(-32975.9921875, y, 25963.7109375) end
+    local function Lower(seat, y) seat.CFrame = seat.CFrame * CFrame.new(0, y - seat.Position.Y, 0) end
+
+    function L.FindStep()
+        local still = On("leviFind")
+        local GUa, Sa = GU(), S()
+        local SE = Sa.SE
+        if On("leviDestroy")() and L.desIdk then
+            L.desIdk2 = true
+            return
+        end
+        if On("leviDestroy")() and L.desIdk2 then
+            if L.oldBoat and L.oldBoat.Parent then BnnToTarget(L.oldBoat.VehicleSeat.CFrame) end
+            local hum = GUa.Hum()
+            if hum and hum.Sit then L.desIdk2 = false end
+            return
+        end
+
+        if FrozenDimension() then
+            StopTweens()
+            Say("leviFD", "Frozen Dimension đã xuất hiện")
+            task.wait(5)
+            return
+        end
+
+        L.respawn = true
+        local boat, anyBoat = SittingBoat(), Sa.CheckBoat()
+        local hrp, hum = GUa.Hrp(), GUa.Hum()
+        if not hrp or not hum then return end
+
+        if not anyBoat and L.f.buyBH then
+            if (TIKI_DOCK.Position - hrp.Position).Magnitude > 8 then
+                if (TIKI_DOCK.Position - hrp.Position).Magnitude > 1000 and lp.Data.LastSpawnPoint.Value == "Tiki" then
+                    hum.Health = 0
+                    return
+                end
+                BnnToTarget(TIKI_DOCK)
+            else
+                pcall(function() CommF:InvokeServer("BuyBoat", "Beast Hunter") end)
+                task.wait(3)
+            end
+            return
+        end
+        if not boat then
+            if anyBoat and L.f.buyBH and not hum.Sit then BnnToTarget(anyBoat.VehicleSeat.CFrame) end
+            return
+        end
+
+        getgenv().noclip = false
+        local seat = boat.VehicleSeat
+        local startY = seat.Position.Y
+        local bodyV = seat:FindFirstChild("BodyVelocity")
+        local oldForce = bodyV and bodyV.MaxForce
+        local far, back = Far(160), Back(160)
+        local goingBack = SE.backOver10km and Sa.DistanceToNearestIsland() >= 12000
+        task.wait(0.5)
+        if bodyV then bodyV.MaxForce = Vector3.new(math.huge, math.huge, math.huge) end
+
+        -- chưa có cảnh báo nguy hiểm: nâng thuyền lên 1000 để chạy; có rồi thì hạ về 160
+        local lifted = false
+        if not DangerVisible() then
+            task.wait(0.2)
+            Lower(seat, 1000)
+            task.wait(1)
+            lifted = true
+        else
+            task.wait(0.2)
+            Lower(seat, 160)
+            task.wait(1)
+        end
+
+        local high = false
+        local function Reset(y)
+            StopTweens()
+            task.wait(0.5)
+            Lower(seat, y)
+            task.wait(0.5)
+        end
+        repeat
+            task.wait(0.5)
+            pcall(Sa.SetBoatNoclip, boat, true)
+            local ch = lp.Character
+            if ch and ch:FindFirstChild("HumanoidRootPart") and ch:FindFirstChild("Humanoid") then
+                for _, d in ipairs(ch:GetDescendants()) do
+                    if (d:IsA("MeshPart") or d:IsA("Part")) and d.CanCollide then d.CanCollide = false end
+                end
+            end
+            local f = Compass()
+            if lifted and f and ((f.DangerLevel.Visible and f.DangerText.Visible
+                and (tonumber(f.DangerLevel.TextLabel.Text) or 0) >= 1) or Sa.DistanceToNearestIsland() >= 400) then
+                Reset(160)
+                lifted = false
+            end
+            if not lifted and seat.Position.Y < 150 then Reset(160) end
+            if not high and Sa.DetectSeaEvents(true) and seat.Position.Y < 500 then
+                far, back = Far(500), Back(500)
+                Reset(500)
+                high = true
+            elseif high and not Sa.DetectSeaEvents(true) then
+                far, back = Far(160), Back(160)
+                Reset(160)
+                high = false
+            end
+            if SE.backOver10km then
+                local d = Sa.DistanceToNearestIsland()
+                if d >= 10000 then goingBack = true elseif d <= 4800 then goingBack = false end
+                if goingBack then Sa.ManageTween(seat, back, 350, "TweenBoatBack") end
+            end
+            if not goingBack or not SE.backOver10km then
+                Sa.ManageTween(seat, far, 350, "TweenBoat")
+            end
+        until not still() or not (GUa.Hum() and GUa.Hum().Sit) or FrozenDimension()
+            or (On("leviDestroy")() and L.desIdk)
+        if bodyV and oldForce then bodyV.MaxForce = oldForce end
+        L.oldBoat = boat
+        StopTweens()
+        if seat.Parent then seat.CFrame = CFrame.new(seat.Position.X, startY, seat.Position.Z) end
+    end
+
+    -- ======================= Auto Start Leviathan =======================
+    function L.StartStep()
+        if not FrozenDimension() then return end
+        local npc = GU().FindNpc("Frozen Watcher")
+        if not npc then return end
+        if GU().Dist(npc.HumanoidRootPart.Position) < 8 then
+            CommF:InvokeServer("OpenLeviathanGate")
+        else
+            BnnToTarget(npc.HumanoidRootPart.CFrame)
+        end
+    end
+
+    -- ======================= Auto Destroy IDK =======================
+    -- "I DONT KNOW": có Sea Event cản đường thì đánh nó rồi mới đi tiếp (DestroyIDK, banana 13365)
+    local function SeaAttack(ev)
+        local GUa, Sa = GU(), S()
+        local SE = Sa.SE
+        local hrp = ev:FindFirstChild("HumanoidRootPart") or ev:FindFirstChild("Engine")
+        if ev:FindFirstChildWhichIsA("Humanoid") then
+            if SE.dragonstorm then
+                if SE.autoChangeSG then Sa.LoadGunIfNeeded("Dragonstorm") end
+                GUa.EquipTip("Gun")
+                Sa.SpamDragonstorm(ev.HumanoidRootPart)
+                if GUa.Dist(ev.HumanoidRootPart.Position) < 400 then Sa.UseSkillGun() end
+            elseif SE.fruitM1 then
+                GUa.EquipTip("Blox Fruit")
+                UseFruitM1(ev)
+            else
+                EquipSelectedWeapon()
+                ClickM1(ev, true)
+            end
+            return
+        end
+        if not hrp then return end
+        if ev.Name == "SeaBeast1" then
+            Sa.SetAim(CFrame.new(hrp.Position.X, 40, hrp.Position.Z))
+        else
+            local me = GUa.Hrp()
+            if me then Sa.SetAim(CFrame.new(me.Position.X, -58, me.Position.Z)) end
+        end
+        if SE.dragonstorm and ev.Name ~= "SeaBeast1" then
+            if SE.autoChangeSG then Sa.LoadGunIfNeeded("Dragonstorm") end
+            GUa.EquipTip("Gun")
+            Sa.SpamDragonstorm(hrp)
+            if GUa.Dist(hrp.Position) < 400 then Sa.UseSkillGun() end
+        elseif SE.skullGuitar then
+            if SE.autoChangeSG then Sa.LoadGunIfNeeded("Skull Guitar") end
+            GUa.EquipTip("Gun")
+            Sa.SpamSkullGuitar(hrp)
+            if GUa.Dist(hrp.Position) < 400 then Sa.UseSkillGun() end
+        elseif SE.fruitM1 then
+            GUa.EquipTip("Blox Fruit")
+            if ev.Name == "SeaBeast1" then
+                UseFruitM1(ev)
+            else
+                Sa.FruitShootAt((hrp.CFrame * CFrame.new(0, -35, 0)).Position)
+            end
+        elseif GUa.Dist(hrp.Position) < 400 then
+            Sa.AutoUseSkillSeabeast()
+        end
+    end
+
+    function L.DestroyIdk()
+        local still = On("leviDestroy")
+        if LevStatus() ~= "I DONT KNOW" then
+            L.desIdk = false
+            return
+        end
+        local ev = S().DetectSeaEvents(true)
+        if not ev then
+            L.desIdk = false
+            return
+        end
+        L.desIdk = true
+        StopTweens()
+        repeat
+            task.wait()
+            if not ev.Parent then break end
+            task.spawn(S().TeleportSeaEvents, ev)
+            pcall(SeaAttack, ev)
+            local hp = ev:FindFirstChild("Health")
+            local hum = ev:FindFirstChildWhichIsA("Humanoid")
+        until not ev.Parent or not still() or (hp and hp.Value == 0) or (hum and hum.Health == 0)
+        L.desIdk = false
+    end
+
+    -- ======================= Multi Find Leviathan =======================
+    function L.MultiStep()
+        if On("leviDestroy")() and L.desIdk then return end
+        local boat = BoatOf(L.owner)
+        local cannon
+        if boat then
+            for _, c in ipairs(boat:GetChildren()) do
+                if c.Name == "Cannon" and c:FindFirstChild("Seat") and not c.Seat:FindFirstChild("SeatWeld") then
+                    cannon = c
+                    break
+                end
+            end
+        end
+        local hum, hrp = GU().Hum(), GU().Hrp()
+        if cannon and hum and not hum.Sit then
+            BnnToTarget(cannon.Seat.CFrame)
+        elseif hum and hum.Sit and hrp and hrp:FindFirstChild("FloatForce") then
+            CancelFlightOnly()
+        end
+    end
+
+    -- ======================= Auto Attack Leviathan =======================
+    local function Detect(folder, id)
+        for _, v in ipairs(folder:GetChildren()) do
+            if v.Name == "Leviathan Tail" and v:GetAttribute("HealthEnabled") and v:FindFirstChild("Health") and v.Health.Value > 0 then
+                return v
+            end
+        end
+        for _, v in ipairs(folder:GetChildren()) do
+            if v.Name == "Leviathan" and not v:GetAttribute("Armored") and v:FindFirstChild("Health") and v.Health.Value > 0 then
+                return v
+            end
+        end
+        if id then
+            for _, v in ipairs(folder:GetChildren()) do
+                if v.Name == "Leviathan Segment" and v:GetAttribute("SegmentId") == id
+                    and v:FindFirstChild("Health") and v.Health.Value > 0 then
+                    return v
+                end
+            end
+        end
+        return nil
+    end
+    local function MultiSeg(folder, id)
+        for _, v in ipairs(folder:GetChildren()) do
+            if v.Name == "Leviathan Segment" and v:GetAttribute("SegmentId") == id
+                and v:FindFirstChild("Health") and v.Health.Value > 0
+                and (not v:FindFirstChild("Tinhdamage") or v.Tinhdamage.Value < L.damage) then
+                return v
+            end
+        end
+        return nil
+    end
+    -- Phần chênh của DmgCounter kể từ lần đọc trước (counter về 0 thì đặt lại)
+    local function DamageDelta()
+        local ok, n = pcall(function()
+            return tonumber((tostring(lp.PlayerGui.Main.DmgCounter.Text.Text):gsub(",", "")))
+        end)
+        if not ok or not n then return 0 end
+        if n <= 0 then L.lastCounter = 0 return 0 end
+        local d = n - L.lastCounter
+        L.lastCounter = n
+        return d > 0 and d or 0
+    end
+    local function HitLeviathan(t)
+        local GUa, Sa = GU(), S()
+        local hit = t:FindFirstChild("Hitbox11")
+        local hrp = t:FindFirstChild("HumanoidRootPart")
+        if hit then Sa.SetAim(hit.CFrame) end
+        if hrp then
+            local y = t.Name == "Leviathan" and 140 or 142
+            task.spawn(BnnToTarget, CFrame.new(hrp.Position.X, y, hrp.Position.Z))
+        end
+        if not hit then return end
+        if L.f.fruit then
+            GUa.EquipTip("Blox Fruit")
+            UseFruitM1(t)
+        elseif L.f.dsKill then
+            Sa.LoadGunIfNeeded("Dragonstorm")
+            GUa.EquipTip("Gun")
+            Sa.SpamDragonstorm(hit)
+            if GUa.Dist(hit.Position) < 400 then Sa.UseSkillGun() end
+        elseif L.f.skull then
+            GUa.EquipTip("Gun")
+            Sa.SpamSkullGuitar(hit)
+            if GUa.Dist(hit.Position) < 400 then Sa.UseSkillGun() end
+        else
+            local root = t:FindFirstChild("RootPart") or hit
+            if GUa.Dist(root.Position) < 400 then Sa.AutoUseSkillSeabeast() end
+        end
+    end
+
+    function L.AttackStep()
+        local still = On("leviAttack")
+        local folder = workspace:FindFirstChild("SeaBeasts")
+        if not folder then return end
+        if L.f.multi then
+            local seg = MultiSeg(folder, 2) or MultiSeg(folder, 3) or MultiSeg(folder, 4)
+            if seg then
+                repeat
+                    task.wait()
+                    if not seg.Parent then break end
+                    if not seg:FindFirstChild("Tinhdamage") then
+                        local v = Instance.new("IntValue")
+                        v.Name = "Tinhdamage"
+                        v.Parent = seg
+                    end
+                    local d = DamageDelta()
+                    if d > 0 and seg.Tinhdamage.Value < L.damage then
+                        seg.Tinhdamage.Value = seg.Tinhdamage.Value + math.floor(d)
+                    end
+                    pcall(HitLeviathan, seg)
+                until not seg.Parent or seg.Health.Value == 0 or not still()
+                    or (seg:FindFirstChild("Tinhdamage") and seg.Tinhdamage.Value >= L.damage)
+                return
+            end
+        end
+        local target = Detect(folder, 2) or Detect(folder, 3) or Detect(folder, 4) or Detect(folder)
+        if not target then return end
+        repeat
+            task.wait()
+            if not target.Parent then break end
+            pcall(HitLeviathan, target)
+        until not target.Parent or target.Health.Value == 0 or not still()
+            or (L.f.multi and (MultiSeg(folder, 2) or MultiSeg(folder, 3) or MultiSeg(folder, 4)))
+    end
+
+    -- ======================= Frozen Heart (Shoot Heart) =======================
+    local function HeartBoat()
+        local name = L.f.useOwn and lp.Name or L.heartOwner
+        return BoatOf(name)
+    end
+    function L.HeartStep()
+        local map = workspace:FindFirstChild("Map")
+        local heart = map and map:FindFirstChild("FrozenHeart")
+        if not heart then return end
+        local inside, cube = heart:FindFirstChild("Inside"), heart:FindFirstChild("Cube")
+        if not inside or not cube then return end
+        if inside:GetAttribute("Harpooned") then
+            Say("heartDone", "Đã bắn tim Leviathan")
+            task.wait(5)
+            return
+        end
+        local boat = HeartBoat()
+        if not boat or not boat:FindFirstChild("VehicleSeat") then
+            Say("heartBoat", "Không thấy thuyền Beast Hunter (chọn chủ thuyền hoặc bật Use Your Boat)")
+            return
+        end
+        pcall(S().SetBoatNoclip, boat, true)
+        local seat = boat.VehicleSeat
+        local target = CFrame.new(cube.Position.X, boat.WorldPivot.Y, cube.Position.Z) * CFrame.new(0, 0, 300)
+        local hum = GU().Hum()
+        if (target.Position - seat.Position).Magnitude > 5 then
+            if hum and hum.SeatPart and hum.SeatPart.Name == "VehicleSeat" then
+                local dur = math.max((target.Position - seat.Position).Magnitude / 150, 0.1)
+                local tween = TweenService:Create(seat, TweenInfo.new(dur, Enum.EasingStyle.Quad), { CFrame = target })
+                tween:Play()
+                tween.Completed:Wait()
+                task.wait(1)
+                -- quay mũi thuyền về phía tim
+                pcall(function()
+                    local p = boat.PrimaryPart.Position
+                    boat:SetPrimaryPartCFrame(CFrame.lookAt(p, Vector3.new(inside.Position.X, p.Y, inside.Position.Z)))
+                end)
+            else
+                BnnToTarget(seat.CFrame)
+            end
+        else
+            local harpoon = boat:FindFirstChild("Harpoon")
+            if hum and hum.SeatPart and hum.SeatPart.Parent and hum.SeatPart.Parent.Name == "Harpoon" then
+                pcall(function()
+                    CommF:InvokeServer("FireHarpoon", 0.7853981633974483, 4.434257329397837e-4, harpoon, workspace:GetServerTimeNow())
+                end)
+            elseif harpoon and harpoon:FindFirstChild("Seat") then
+                BnnToTarget(harpoon.Seat.CFrame)
+            end
+        end
+    end
+
+    -- ======================= Frozen Dimension =======================
+    function L.TeleportFD()
+        if not FrozenDimension() then return end
+        local npc = GU().FindNpc("Frozen Watcher")
+        if npc then BnnToTarget(npc.HumanoidRootPart.CFrame) end
+    end
+    function L.TweenBoatFD()
+        if not FrozenDimension() then return end
+        local boat = SittingBoat()
+        local npc = GU().FindNpc("Frozen Watcher")
+        if not boat or not npc then return end
+        local seat = boat.VehicleSeat
+        local target = CFrame.new(npc.HumanoidRootPart.Position.X, seat.Position.Y, npc.HumanoidRootPart.Position.Z)
+        S().ManageTween(seat, target, 350, "TweenBoatToFrozen")
+        pcall(S().SetBoatNoclip, boat, true)
+    end
+
+    -- ======================= Drive Boat To Tiki / Hydra =======================
+    local TIKI_POINTS = {
+        Vector3.new(7415.83251953125, 24.0008487701416, -6664.6826171875),
+        Vector3.new(-4703.16015625, 24.000019073486328, -7.822202682495117),
+        Vector3.new(-8762.3310546875, 23.99974822998047, -452.2586669921875),
+        Vector3.new(-15018.0634765625, 23.999053955078125, 199.0315399169922),
+        Vector3.new(-16065.728515625, 23.9991512298584, 421.8982238769531),
+    }
+    local HYDRA_POINTS = {
+        Vector3.new(7415.83251953125, 24.0008487701416, -6664.6826171875),
+        Vector3.new(1162.8353271484375, 24.00018882751465, -1825.8121337890625),
+        Vector3.new(2517.887451171875, 24.000118255615234, 5109.43115234375),
+        Vector3.new(5172.72607421875, 23.999813079833984, 3893.62451171875),
+        Vector3.new(5203.80908203125, 24.001039505004883, 2013.0904541015625),
+    }
+    -- góc lệch (độ) giữa hướng mũi thuyền và điểm đích
+    local function AngleTo(boat, pos)
+        local cf = boat.PrimaryPart.CFrame
+        local look = (cf.LookVector * Vector3.new(1, 0, 1)).Unit
+        local dir = ((pos - cf.Position) * Vector3.new(1, 0, 1)).Unit
+        local angle = math.deg(math.acos(math.clamp(look:Dot(dir), -1, 1)))
+        return look:Cross(dir).Y < 0 and -angle or angle
+    end
+    local function FaceTo(boat, pos)
+        local p = boat.PrimaryPart.Position
+        boat:SetPrimaryPartCFrame(CFrame.lookAt(p, Vector3.new(pos.X, p.Y, pos.Z)))
+    end
+    function L.Drive(points, which)
+        for _, point in ipairs(points) do
+            while L.drive == which and not Window.Destroyed do
+                task.wait(0.05)
+                local boat = SittingBoat()
+                if not boat then return end
+                local prim = boat.PrimaryPart
+                if (prim.Position - point).Magnitude < 10 then
+                    prim.ThrottleFloat = 0
+                    prim.Throttle = 0
+                    break
+                end
+                task.spawn(function()
+                    boat.VehicleSeat.MaxSpeed = L.driveSpeed
+                    pcall(S().SetBoatNoclip, boat, true)
+                end)
+                if math.abs(AngleTo(boat, point)) > 5 then
+                    FaceTo(boat, point)
+                    prim.ThrottleFloat = 0
+                    prim.Throttle = 0
+                else
+                    prim.ThrottleFloat = 1
+                    prim.Throttle = 1
+                end
+            end
+            if L.drive ~= which then return end
+        end
+        if L.drive == which then
+            L.drive = nil
+            if L.driveToggles and L.driveToggles[which] then pcall(function() L.driveToggles[which]:Set(false) end) end
+        end
+    end
+    function L.StartDrive(points, which, on)
+        if on then
+            L.drive = which
+            task.spawn(function() pcall(L.Drive, points, which) end)
+        elseif L.drive == which then
+            L.drive = nil
+        end
+    end
+
+    -- ======================= Đăng ký vòng lặp =======================
+    L.defs = {
+        leviSpy     = { interval = 5,    fn = function() L.AutoBuySpy() end },
+        leviFind    = { interval = 0.05, fn = function() L.FindStep() end },
+        leviStart   = { interval = 2.5,  fn = function() L.StartStep() end },
+        leviDestroy = { interval = 0.1,  fn = function() L.DestroyIdk() end },
+        leviMulti   = { interval = 0.1,  fn = function() L.MultiStep() end },
+        leviAttack  = { interval = 0.1,  fn = function() L.AttackStep() end },
+        leviHeart   = { interval = 0.1,  fn = function() L.HeartStep() end },
+        leviTpFD    = { interval = 0.1,  fn = function() L.TeleportFD() end },
+        leviTweenFD = { interval = 0.1,  fn = function() L.TweenBoatFD() end },
+    }
+    local function Flag(key)
+        return function(on)
+            local d = L.defs[key]
+            if d then PhongGU.Loop(key, on == true, d.interval, d.fn) end
+        end
+    end
+    local function Set(name)
+        return function(on) L.f[name] = on == true end
+    end
+
+    -- ---------- Hộp chọn người chơi + nút làm mới (PhongUI không có API làm mới danh sách) ----------
+    local CoreGui = game:GetService("CoreGui")
+    local function PlayerNames()
+        local list = {}
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= lp then table.insert(list, p.Name) end
+        end
+        table.sort(list)
+        return list
+    end
+    local function FindBoxHolder(title)
+        local roots = {}
+        pcall(function() if gethui then table.insert(roots, gethui()) end end)
+        table.insert(roots, CoreGui)
+        table.insert(roots, lp:FindFirstChildOfClass("PlayerGui"))
+        for _, root in ipairs(roots) do
+            for _, d in ipairs(root:GetDescendants()) do
+                if d.Name == "SelectionBox" and d:IsA("Frame") then
+                    local header = d:FindFirstChild("SelectionHeader")
+                    if header then
+                        for _, t in ipairs(header:GetDescendants()) do
+                            if t:IsA("TextLabel") and t.Text == title then return d end
+                        end
+                    end
+                end
+            end
+        end
+        return nil
+    end
+    local function PlayerBox(section, title, onPick)
+        local function build()
+            return section:CreateSelectionBox({
+                Name = title, Options = PlayerNames(), Placeholder = title, Height = 130,
+                Callback = function(o) onPick(o) end,
+            })
+        end
+        build()
+        local function addButton()
+            local function run()
+                local old = FindBoxHolder(title)
+                if not old then
+                    Say("refresh_" .. title, "Không tìm thấy khung " .. title .. " để làm mới")
+                    return
+                end
+                local order = old.LayoutOrder
+                old.Name = "SelectionBoxOld"
+                build()
+                local new = FindBoxHolder(title)
+                if new then new.LayoutOrder = order end
+                old:Destroy()
+            end
+            local made = false
+            if type(section.CreateActionButton) == "function" then
+                made = pcall(function()
+                    section:CreateActionButton({ Name = "Refresh Player", Callback = run, Height = 30, ButtonWidth = 72, ButtonHeight = 22, TextSize = 11 })
+                end)
+            end
+            if not made then section:CreateButton({ Name = "Refresh Player", Callback = run }) end
+        end
+        addButton()
+    end
+    local function Button(section, name, fn)
+        local function run()
+            local ok, err = pcall(fn)
+            if not ok then Say("btn_" .. name, name .. ": lỗi " .. tostring(err)) end
+        end
+        local made = false
+        if type(section.CreateActionButton) == "function" then
+            made = pcall(function()
+                section:CreateActionButton({ Name = name, Callback = run, Height = 30, ButtonWidth = 72, ButtonHeight = 22, TextSize = 11 })
+            end)
+        end
+        if not made then section:CreateButton({ Name = name, Callback = run }) end
+    end
+
+    -- ======================= UI =======================
+    local Ev = LeviathanTab:CreateSection("Leviathan Event")
+    Button(Ev, "Buy Spy", L.BuySpy)
+    Button(Ev, "Teleport your boat to current Position", L.TeleportBoatHere)
+    Ev:CreateToggle({ Name = "Auto Buy Spy", Default = false, Callback = Flag("leviSpy") })
+    Ev:CreateToggle({ Name = "Auto Buy Boat Beast Hunter", Default = false, Callback = Set("buyBH") })
+    PlayerBox(Ev, "Select Owner Boat Find Leviathan", function(o) L.owner = o end)
+    Ev:CreateToggle({ Name = "Multi Find Leviathan", Default = false, Callback = Flag("leviMulti") })
+    Ev:CreateToggle({ Name = "Auto Find Leviathan", Default = false, Callback = Flag("leviFind") })
+    Ev:CreateToggle({ Name = "Auto Start Leviathan", Default = false, Callback = Flag("leviStart") })
+    Ev:CreateToggle({ Name = "Auto Destroy IDK", Default = false, Callback = Flag("leviDestroy") })
+    Ev:CreateToggle({ Name = "Auto Attack Leviathan", Default = false, Callback = Flag("leviAttack") })
+    Ev:CreateToggle({
+        Name = "Attack Multi Segments Leviathan", Default = false,
+        Callback = function(on)
+            L.f.multi = on == true
+            if on and not PhongGU.on.leviAttack then
+                Window:Notify({ Title = "PhongdzHub", Content = "Bật Auto Attack Leviathan nữa nhé.", Duration = 4 })
+            end
+        end,
+    })
+    Ev:CreateSlider({
+        Name = "Value Damage Multi Segments", Min = 0, Max = 1000000, Default = 30000,
+        Callback = function(v) L.damage = math.floor(tonumber(v) or 30000) end,
+    })
+    Ev:CreateToggle({ Name = "Use Click M1 Fruit Leviathan", Default = false, Callback = Set("fruit") })
+    Ev:CreateToggle({ Name = "Use Click M1 Skull Guitar Leviathan", Default = false, Callback = Set("skull") })
+    Ev:CreateToggle({ Name = "Auto Change Dragonstorm With Kill Leviathan", Default = false, Callback = Set("dsKill") })
+    Ev:CreateLabel({ Name = "   Will Back When over 10km và vũ khí Sea Event dùng chung công tắc ở tab Sea Event" })
+
+    local Heart = LeviathanTab:CreateSection("Frozen Heart")
+    PlayerBox(Heart, "Select Owner Boat Beast Hunter Shoot Heart", function(o) L.heartOwner = o end)
+    Heart:CreateToggle({ Name = "Use Your Boat Beast Hunter", Default = false, Callback = Set("useOwn") })
+    Heart:CreateToggle({ Name = "Auto Fire Shoot Heart Leviathan", Default = false, Callback = Flag("leviHeart") })
+
+    local FD = LeviathanTab:CreateSection("Frozen Dimension")
+    FD:CreateToggle({ Name = "Teleport Frozen Dimension", Default = false, Callback = Flag("leviTpFD") })
+    FD:CreateToggle({ Name = "Tween Boat To Frozen Dimension", Default = false, Callback = Flag("leviTweenFD") })
+
+    local Drive = LeviathanTab:CreateSection("Drive Boat")
+    Drive:CreateSlider({
+        Name = "Speed Boat Auto Drive", Min = 0, Max = 500, Default = 300,
+        Callback = function(v) L.driveSpeed = math.floor(tonumber(v) or 300) end,
+    })
+    L.driveToggles = {}
+    L.driveToggles.tiki = Drive:CreateToggle({
+        Name = "Drive Boat To Tiki", Default = false,
+        Callback = function(on) L.StartDrive(TIKI_POINTS, "tiki", on == true) end,
+    })
+    L.driveToggles.hydra = Drive:CreateToggle({
+        Name = "Drive Boat To Hydra", Default = false,
+        Callback = function(on) L.StartDrive(HYDRA_POINTS, "hydra", on == true) end,
+    })
 end
 
 -- =====================================================
