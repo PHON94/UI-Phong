@@ -57,13 +57,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-   OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {2, 1, 2, 2, 2, 2},
-    TabBatchDelay       = 10,
-    TabRevealStagger    = 10,
 })
 
 -- =====================================================
@@ -284,7 +277,7 @@ do
         return restored
     end
 
-    -- Giá trị tự do (ô nhập chữ không đi qua lớp bọc): dùng cho "Script URL or file" của Auto Load Script
+    -- Giá trị tự do (ô nhập chữ không đi qua lớp bọc), hiện chưa có chức năng nào dùng
     function PhongSave.GetValue(key, default)
         local v = cfg[key]
         if v == nil then return default end
@@ -10729,24 +10722,20 @@ do
         Callback = function() end,
     })
     ConfigSection:CreateLabel({ Name = "   bật: mở hub lên là tự bật lại các công tắc đã lưu. Slider và hộp chọn luôn được nạp lại" })
-    -- Auto Load Script (banana 21412-21420, 21556-21570): chạy lại script sau mỗi lần teleport / hop server.
-    -- Banana nhét sẵn loader của nó; hub này không biết nó được tải từ đâu nên cần ô nhập nguồn:
-    --   * link http(s)  → loadstring(game:HttpGet(link))
-    --   * tên file      → loadstring(readfile(tên file)) (file nằm trong thư mục workspace của executor)
+    -- Auto Load Script (banana 21412-21420, 21556-21570): tự chạy lại PhongdzHub sau mỗi lần teleport / hop server.
+    -- Link hub cố định (HUB_URL), không còn ô nhập nguồn. Mặc định BẬT: hub móc sự kiện teleport ngay khi dựng xong.
     -- queue_on_teleport được gọi mỗi lần bắt đầu teleport (TeleportState.Started) nên mỗi lần hop chỉ có một bản được xếp hàng.
-    local AL = { on = false, hooked = false, source = PhongSave.GetValue("Setting/Config/Script Source", "") }
-    local SRC_KEY = "Setting/Config/Script Source"
+    local HUB_URL = "https://raw.githubusercontent.com/PHON94/UI-Phong/refs/heads/main/main"
+    local AL = { on = true, hooked = false }
     local queueFn = (syn and syn.queue_on_teleport) or queue_on_teleport or (fluxus and fluxus.queue_on_teleport)
 
-    local function BuildQueueCode(src)
-        local isUrl = string.match(src, "^https?://") ~= nil
-        local fetch = isUrl and string.format("game:HttpGet(%q)", src) or string.format("readfile(%q)", src)
-        return string.format("repeat task.wait() until game:IsLoaded()\nlocal ok, err = pcall(function() loadstring(%s)() end)\nif not ok then warn('[PhongdzHub] Auto Load Script: ' .. tostring(err)) end", fetch)
+    local function BuildQueueCode()
+        return string.format("repeat task.wait() until game:IsLoaded()\nlocal ok, err = pcall(function() loadstring(game:HttpGet(%q))() end)\nif not ok then warn('[PhongdzHub] Auto Load Script: ' .. tostring(err)) end", HUB_URL)
     end
 
     local function QueueNow()
-        if not AL.on or AL.source == "" or not queueFn then return end
-        pcall(queueFn, BuildQueueCode(AL.source))
+        if not AL.on or not queueFn then return end
+        pcall(queueFn, BuildQueueCode())
     end
 
     local function HookTeleport()
@@ -10757,17 +10746,9 @@ do
         end)
     end
 
-    ConfigSection:CreateTextbox({
-        Name = "Script URL or file", Placeholder = "link raw hoặc tên file trong workspace",
-        Default = AL.source,
-        Callback = function(text)
-            AL.source = string.gsub(tostring(text or ""), "^%s+", ""):gsub("%s+$", "")
-            PhongSave.SetValue(SRC_KEY, AL.source)
-        end,
-    })
     local autoLoadToggle
     autoLoadToggle = ConfigSection:CreateToggle({
-        Name = "Auto Load Script", Default = false,
+        Name = "Auto Load Script", Default = true,
         Callback = function(on)
             AL.on = on == true
             if not AL.on then return end
@@ -10776,15 +10757,16 @@ do
                 task.defer(function() pcall(function() autoLoadToggle:Set(false) end) end)
                 return
             end
-            if AL.source == "" then
-                Notify("Auto Load Script: nhập link script hoặc tên file trước")
-                task.defer(function() pcall(function() autoLoadToggle:Set(false) end) end)
-                return
-            end
             HookTeleport()
         end,
     })
-    ConfigSection:CreateLabel({ Name = "   tự chạy lại hub sau khi teleport / hop server. Tắt công tắc chỉ dừng các lần sau" })
+    -- Default = true không gọi callback của công tắc, nên móc sự kiện teleport ngay tại đây
+    if queueFn then
+        HookTeleport()
+    else
+        task.defer(function() Notify("Auto Load Script: executor không có queue_on_teleport") end)
+    end
+    ConfigSection:CreateLabel({ Name = "   luôn tự chạy lại PhongdzHub sau khi teleport / hop server (link cố định). Tắt công tắc chỉ dừng các lần sau" })
     ConfigSection:CreateButton({
         Name = "Reset Saved Config",
         Callback = function()
