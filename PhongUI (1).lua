@@ -1,6 +1,8 @@
 --[[
-    PhongUI Aurora Crystal v1.23
+    PhongUI Aurora Crystal v1.25
     UI-only library for Roblox Studio experiences you own or are authorized to develop.
+    v1.25: Adds four-corner interactive resizing with viewport-aware size limits.
+    v1.24: Replaces the minimized restore icon with a draggable Dynamic Island pill.
     v1.23: Rebuilds the visual shell as a dark dashboard with a navigation rail and two-column glass cards.
     v1.22: Improves tab navigation readability with clearer contrast, spacing, and active-state styling.
     v1.21: Preserves each tab's scroll position when the window is minimized and restored.
@@ -1140,7 +1142,7 @@ function PhongUI:CreateWindow(options)
     }, topbar)
     versionChip.Position = UDim2.fromOffset(62 + math.clamp(#title * 9, 80, 210) + 8, 20)
     corner(versionChip, 8)
-    local versionText = textLabel(versionChip, tostring(options.Version or "v1.23"), 9, theme.Accent, Enum.Font.GothamBold)
+    local versionText = textLabel(versionChip, tostring(options.Version or "v1.25"), 9, theme.Accent, Enum.Font.GothamBold)
     versionText.Size = UDim2.fromScale(1, 1)
     versionText.TextXAlignment = Enum.TextXAlignment.Center
     versionText.ZIndex = 7
@@ -1231,43 +1233,148 @@ function PhongUI:CreateWindow(options)
         OutlineTransparency = 0.56,
     })
 
-    -- Floating restore icon shown while the main window is minimized.
+    -- Four compact corner grips let users resize the window directly.
+    -- The hit areas are transparent; only a subtle L-shaped glass accent is visible.
+    local resizeHandles = {}
+    local resizeGripConfigs = {
+        {Name = "TopLeft", Anchor = Vector2.new(0, 0), Position = UDim2.fromOffset(0, 0), X = -1, Y = -1},
+        {Name = "TopRight", Anchor = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0), X = 1, Y = -1},
+        {Name = "BottomLeft", Anchor = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, 0), X = -1, Y = 1},
+        {Name = "BottomRight", Anchor = Vector2.new(1, 1), Position = UDim2.new(1, 0, 1, 0), X = 1, Y = 1},
+    }
+
+    for _, config in ipairs(resizeGripConfigs) do
+        local handle = make("TextButton", {
+            Name = "ResizeGrip_" .. config.Name,
+            AnchorPoint = config.Anchor,
+            Position = config.Position,
+            Size = UDim2.fromOffset(20, 20),
+            BackgroundColor3 = theme.Accent,
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            AutoButtonColor = false,
+            Text = "",
+            Active = true,
+            Selectable = false,
+            ZIndex = 80,
+        }, root)
+        corner(handle, 6)
+
+        local horizontal = make("Frame", {
+            Name = "GripHorizontal",
+            AnchorPoint = Vector2.new(config.X < 0 and 0 or 1, config.Y < 0 and 0 or 1),
+            Position = UDim2.new(config.X < 0 and 0 or 1, config.X < 0 and 4 or -4, config.Y < 0 and 0 or 1, config.Y < 0 and 4 or -4),
+            Size = UDim2.fromOffset(9, 2),
+            BackgroundColor3 = theme.Accent,
+            BackgroundTransparency = 0.28,
+            BorderSizePixel = 0,
+            ZIndex = 81,
+            Active = false,
+            Selectable = false,
+        }, handle)
+        corner(horizontal, 2)
+
+        local vertical = make("Frame", {
+            Name = "GripVertical",
+            AnchorPoint = Vector2.new(config.X < 0 and 0 or 1, config.Y < 0 and 0 or 1),
+            Position = UDim2.new(config.X < 0 and 0 or 1, config.X < 0 and 4 or -4, config.Y < 0 and 0 or 1, config.Y < 0 and 4 or -4),
+            Size = UDim2.fromOffset(2, 9),
+            BackgroundColor3 = theme.Accent2,
+            BackgroundTransparency = 0.28,
+            BorderSizePixel = 0,
+            ZIndex = 81,
+            Active = false,
+            Selectable = false,
+        }, handle)
+        corner(vertical, 2)
+
+        table.insert(resizeHandles, {
+            Button = handle,
+            X = config.X,
+            Y = config.Y,
+        })
+    end
+
+    -- Dynamic Island restore pill shown while the main window is minimized.
+    -- It remains a single TextButton so the existing drag/restore behavior is preserved.
     local miniIcon = make("TextButton", {
-        Name = "PhongUI_RestoreIcon",
+        Name = "PhongUI_DynamicIsland",
         AnchorPoint = Vector2.new(0.5, 0.5),
-        Position = UDim2.fromScale(0.5, 0.5),
-        Size = UDim2.fromOffset(48, 48),
-        BackgroundColor3 = theme.Surface2,
-        BackgroundTransparency = 0.12,
+        Position = UDim2.new(0.5, 0, 0, 30),
+        Size = UDim2.fromOffset(188, 44),
+        BackgroundColor3 = Color3.fromRGB(8, 10, 15),
+        BackgroundTransparency = 0.04,
         BorderSizePixel = 0,
         AutoButtonColor = false,
-        Text = "P",
-        TextColor3 = theme.Text,
-        TextSize = 18,
-        Font = Enum.Font.GothamBlack,
+        Text = "",
         Visible = false,
         ZIndex = 100,
     }, screen)
-    corner(miniIcon, 17)
-    local miniIconScale = make("UIScale", { Scale = 0.65 }, miniIcon)
+    corner(miniIcon, 22)
+    local miniIconScale = make("UIScale", { Scale = 0.82 }, miniIcon)
     local miniOutline, miniGradient = applyGlass(miniIcon, theme, {
-        BackgroundTransparency = 0.12,
-        Tint = 0.14 * glassIntensity,
-        StrokeTransparency = 0.18,
-        Thickness = 1.35,
+        BackgroundTransparency = 0.04,
+        Tint = 0.12 * glassIntensity,
+        StrokeTransparency = 0.22,
+        Thickness = 1.25,
         Animated = glassAnimationEnabled,
         Speed = 6.5,
+        RimTransparency = 0.78,
+        AnimateRim = true,
+        RimSpeed = 5.5,
     })
     addGlassButtonFX(miniIcon, theme, {
         Outline = miniOutline,
         Gradient = miniGradient,
         AnimateGradient = false,
         Scale = false,
-        Shine = false,
-        HoverScale = 1.04,
-        PressScale = 0.96,
-        OutlineTransparency = 0.18,
+        Shine = true,
+        HoverScale = 1.025,
+        PressScale = 0.975,
+        OutlineTransparency = 0.22,
+        Radius = 22,
     })
+
+    local miniIslandLogo = make("Frame", {
+        Name = "IslandLogo",
+        AnchorPoint = Vector2.new(0, 0.5),
+        Position = UDim2.new(0, 8, 0.5, 0),
+        Size = UDim2.fromOffset(28, 28),
+        BackgroundColor3 = Color3.fromRGB(42, 37, 27),
+        BackgroundTransparency = 0.04,
+        BorderSizePixel = 0,
+        ZIndex = 102,
+        Active = false,
+        Selectable = false,
+    }, miniIcon)
+    corner(miniIslandLogo, 10)
+    stroke(miniIslandLogo, Color3.fromRGB(218, 184, 105), 0.38, 1)
+    local miniIslandMark = textLabel(miniIslandLogo, tostring(options.MiniIslandMark or "P"), 13, Color3.fromRGB(248, 224, 165), Enum.Font.GothamBlack)
+    miniIslandMark.Size = UDim2.fromScale(1, 1)
+    miniIslandMark.TextXAlignment = Enum.TextXAlignment.Center
+    miniIslandMark.ZIndex = 103
+
+    local miniIslandTitle = textLabel(miniIcon, title, 12, Color3.fromRGB(245, 246, 250), Enum.Font.GothamBold)
+    miniIslandTitle.Name = "IslandTitle"
+    miniIslandTitle.Position = UDim2.fromOffset(45, 0)
+    miniIslandTitle.Size = UDim2.new(1, -78, 1, 0)
+    miniIslandTitle.ZIndex = 102
+    miniIslandTitle.Active = false
+    miniIslandTitle.Selectable = false
+
+    local miniIslandDot = make("Frame", {
+        Name = "IslandStatusDot",
+        AnchorPoint = Vector2.new(1, 0.5),
+        Position = UDim2.new(1, -15, 0.5, 0),
+        Size = UDim2.fromOffset(7, 7),
+        BackgroundColor3 = Color3.fromRGB(111, 218, 188),
+        BorderSizePixel = 0,
+        ZIndex = 103,
+        Active = false,
+        Selectable = false,
+    }, miniIcon)
+    corner(miniIslandDot, 99)
+    stroke(miniIslandDot, Color3.fromRGB(111, 218, 188), 0.55, 1)
 
     local body = make("Frame", {
         Name = "Body",
@@ -1691,7 +1798,7 @@ function PhongUI:CreateWindow(options)
         -- Re-center after a resolution change so the window cannot remain off-screen.
         root.Position = UDim2.fromScale(0.5, 0.5)
         if minimized and miniIcon.Parent then
-            miniIcon.Position = UDim2.fromScale(0.5, 0.5)
+            miniIcon.Position = UDim2.new(0.5, 0, 0, 30)
         end
     end
 
@@ -1728,6 +1835,8 @@ function PhongUI:CreateWindow(options)
         local dragPointer = nil
         local dragInputType = nil
         local dragMoved = false
+        local resizeDirection = nil
+        local resizeStartSize = nil
         local suppressMiniClick = false
         local suppressClickToken = 0
         local dragRenderConnection = nil
@@ -1776,6 +1885,8 @@ function PhongUI:CreateWindow(options)
             dragPointer = nil
             dragInputType = nil
             dragMoved = false
+            resizeDirection = nil
+            resizeStartSize = nil
 
             if dragRenderConnection then
                 dragRenderConnection:Disconnect()
@@ -1785,11 +1896,87 @@ function PhongUI:CreateWindow(options)
 
         cancelDrag = stopDrag
 
+        local function applyResizedLayout(newWidth, newHeight, targetCenter)
+            local viewport = getViewportSize()
+            local maxWidth = math.max(240, math.min(1400, viewport.X - 24))
+            local maxHeight = math.max(220, math.min(960, viewport.Y - 24))
+            width = math.floor(math.clamp(newWidth, math.min(520, maxWidth), maxWidth))
+            height = math.floor(math.clamp(newHeight, math.min(360, maxHeight), maxHeight))
+            requestedWidth = width
+            requestedHeight = height
+            sidebarWidth = math.clamp(math.floor(width * 0.235), 118, 270)
+
+            root.Size = UDim2.fromOffset(width, height)
+            body.Position = UDim2.fromOffset(0, 66)
+            body.Size = UDim2.new(1, 0, 1, -66)
+            sidebar.Position = UDim2.fromOffset(12, 10)
+            sidebar.Size = UDim2.new(0, sidebarWidth, 1, -20)
+            pageHolder.Position = UDim2.fromOffset(sidebarWidth + 24, 10)
+            pageHolder.Size = UDim2.new(1, -(sidebarWidth + 36), 1, -20)
+            contentModeLabel.Visible = width - sidebarWidth > 560
+            statusPill.Visible = width > 660
+
+            local halfSize = Vector2.new(width, height) * 0.5
+            local minCenter = Vector2.new(halfSize.X + 8, halfSize.Y + 8)
+            local maxCenter = Vector2.new(viewport.X - halfSize.X - 8, viewport.Y - halfSize.Y - 8)
+            targetCenter = Vector2.new(
+                math.clamp(targetCenter.X, math.min(minCenter.X, viewport.X * 0.5), math.max(maxCenter.X, viewport.X * 0.5)),
+                math.clamp(targetCenter.Y, math.min(minCenter.Y, viewport.Y * 0.5), math.max(maxCenter.Y, viewport.Y * 0.5))
+            )
+            root.Position = UDim2.new(
+                0.5, targetCenter.X - viewport.X * 0.5,
+                0.5, targetCenter.Y - viewport.Y * 0.5
+            )
+        end
+
         local function updateDrag()
             if not dragging then return end
 
             if window.Destroyed or not screen.Parent then
                 stopDrag()
+                return
+            end
+
+            if dragTarget == "resize" then
+                if minimized or not root.Visible or not resizeDirection or not resizeStartSize then
+                    stopDrag()
+                    return
+                end
+
+                local currentPointer
+                if dragInputType == Enum.UserInputType.MouseButton1 then
+                    currentPointer = UserInputService:GetMouseLocation()
+                else
+                    currentPointer = dragPointer
+                end
+                if not currentPointer then return end
+
+                local delta = currentPointer - dragStartPointer
+                if not dragMoved then
+                    if delta.Magnitude < DRAG_THRESHOLD then return end
+                    dragMoved = true
+                end
+
+                local viewport = getViewportSize()
+                local maxWidth = math.max(240, math.min(1400, viewport.X - 24))
+                local maxHeight = math.max(220, math.min(960, viewport.Y - 24))
+                local minWidth = math.min(520, maxWidth)
+                local minHeight = math.min(360, maxHeight)
+                local nextWidth = math.clamp(
+                    resizeStartSize.X + resizeDirection.X * delta.X,
+                    minWidth,
+                    maxWidth
+                )
+                local nextHeight = math.clamp(
+                    resizeStartSize.Y + resizeDirection.Y * delta.Y,
+                    minHeight,
+                    maxHeight
+                )
+                local targetCenter = dragStartCenter + Vector2.new(
+                    resizeDirection.X * (nextWidth - resizeStartSize.X) * 0.5,
+                    resizeDirection.Y * (nextHeight - resizeStartSize.Y) * 0.5
+                )
+                applyResizedLayout(nextWidth, nextHeight, targetCenter)
                 return
             end
 
@@ -1844,6 +2031,27 @@ function PhongUI:CreateWindow(options)
             local object = target == "window" and root or miniIcon
             dragStartCenter = object.AbsolutePosition + (object.AbsoluteSize * 0.5)
             dragMoved = false
+            resizeDirection = nil
+            resizeStartSize = nil
+
+            if dragRenderConnection then
+                dragRenderConnection:Disconnect()
+            end
+            dragRenderConnection = RunService.RenderStepped:Connect(updateDrag)
+        end
+
+        local function beginResize(input, directionX, directionY)
+            if dragging or minimized or not root.Visible then return end
+
+            dragging = true
+            dragTarget = "resize"
+            dragInputType = input.UserInputType
+            dragStartPointer = getPointerPosition(input)
+            dragPointer = dragStartPointer
+            dragStartCenter = root.AbsolutePosition + (root.AbsoluteSize * 0.5)
+            dragMoved = false
+            resizeDirection = Vector2.new(directionX, directionY)
+            resizeStartSize = root.AbsoluteSize
 
             if dragRenderConnection then
                 dragRenderConnection:Disconnect()
@@ -1862,6 +2070,15 @@ function PhongUI:CreateWindow(options)
             if openingSequenceActive or dragging then return end
 
             local point = getPointerPosition(input)
+            if not minimized and root.Visible then
+                for _, handle in ipairs(resizeHandles) do
+                    if pointInside(handle.Button, point) then
+                        beginResize(input, handle.X, handle.Y)
+                        return
+                    end
+                end
+            end
+
             if minimized and miniIcon.Visible and pointInside(miniIcon, point) then
                 beginDrag(input, "icon")
                 return
@@ -1935,16 +2152,22 @@ function PhongUI:CreateWindow(options)
         end
         minimized = shouldMinimize
         if minimized then
-            -- Place the restore icon where the menu currently is before shrinking away.
-            local center = root.AbsolutePosition + (root.AbsoluteSize * 0.5)
-            miniIcon.Position = UDim2.fromOffset(center.X, center.Y)
+            -- Dock the restore pill at the top-center, like an iPhone Dynamic Island.
+            miniIcon.AnchorPoint = Vector2.new(0.5, 0.5)
+            miniIcon.Position = UDim2.new(0.5, 0, 0, 30)
+            miniIcon.Size = UDim2.fromOffset(30, 30)
             miniIcon.Visible = true
-            miniIconScale.Scale = 0.55
+            miniIconScale.Scale = 0.82
+            miniIslandTitle.TextTransparency = 1
+            miniIslandDot.BackgroundTransparency = 1
 
             tween(rootScale, 0.22, { Scale = 0.12 }, Enum.EasingStyle.Back, Enum.EasingDirection.In)
             tween(root, 0.2, { BackgroundTransparency = 1 }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
             tween(rootStroke, 0.18, { Transparency = 1 }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
-            tween(miniIconScale, 0.28, { Scale = 1 }, Enum.EasingStyle.Back)
+            tween(miniIcon, 0.32, { Size = UDim2.fromOffset(188, 44) }, Enum.EasingStyle.Back)
+            tween(miniIconScale, 0.3, { Scale = 1 }, Enum.EasingStyle.Back)
+            tween(miniIslandTitle, 0.22, { TextTransparency = 0 }, Enum.EasingStyle.Sine)
+            tween(miniIslandDot, 0.22, { BackgroundTransparency = 0 }, Enum.EasingStyle.Sine)
 
             task.delay(0.21, function()
                 if root.Parent and minimized then
@@ -1953,6 +2176,10 @@ function PhongUI:CreateWindow(options)
             end)
         else
             miniIcon.Visible = false
+            miniIcon.Size = UDim2.fromOffset(188, 44)
+            miniIconScale.Scale = 0.82
+            miniIslandTitle.TextTransparency = 0
+            miniIslandDot.BackgroundTransparency = 0
             root.Visible = true
             body.Visible = true
             rootScale.Scale = 0.78
@@ -4381,7 +4608,7 @@ function PhongUI:CreateWindow(options)
 end
 
 function PhongUI:GetVersion()
-    return "1.23-AuroraCrystal-DashboardGlass"
+    return "1.25-AuroraCrystal-CornerResize"
 end
 
 function PhongUI:GetThemes()
