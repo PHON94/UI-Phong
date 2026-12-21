@@ -1,6 +1,7 @@
 --[[
-    PhongUI Aurora Crystal v1.22
+    PhongUI Aurora Crystal v1.23
     UI-only library for Roblox Studio experiences you own or are authorized to develop.
+    v1.23: Rebuilds the visual shell as a dark dashboard with a navigation rail and two-column glass cards.
     v1.22: Improves tab navigation readability with clearer contrast, spacing, and active-state styling.
     v1.21: Preserves each tab's scroll position when the window is minimized and restored.
     v1.20: Improves text readability with brighter muted labels and subtle dark text outlines.
@@ -43,14 +44,14 @@ local LocalPlayer = Players.LocalPlayer
 
 local Themes = {
     Aurora = {
-        Background = Color3.fromRGB(10, 13, 29),
-        Surface = Color3.fromRGB(20, 24, 48),
-        Surface2 = Color3.fromRGB(32, 37, 68),
-        Text = Color3.fromRGB(246, 249, 255),
-        Muted = Color3.fromRGB(207, 218, 243),
-        Accent = Color3.fromRGB(62, 224, 255),
-        Accent2 = Color3.fromRGB(164, 91, 255),
-        Stroke = Color3.fromRGB(111, 133, 230),
+        Background = Color3.fromRGB(13, 14, 17),
+        Surface = Color3.fromRGB(24, 25, 30),
+        Surface2 = Color3.fromRGB(34, 35, 41),
+        Text = Color3.fromRGB(244, 242, 235),
+        Muted = Color3.fromRGB(174, 174, 178),
+        Accent = Color3.fromRGB(230, 211, 157),
+        Accent2 = Color3.fromRGB(173, 145, 91),
+        Stroke = Color3.fromRGB(91, 92, 98),
     },
     Midnight = {
         Background = Color3.fromRGB(15, 17, 23),
@@ -364,7 +365,7 @@ local function addGlassSweep(parent, animated)
     make("UIGradient", {
         Color = ColorSequence.new({
             ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)),
-            ColorSequenceKeypoint.new(0.5, Color3.fromRGB(220, 248, 255)),
+            ColorSequenceKeypoint.new(0.5, Color3.fromRGB(246, 237, 210)),
             ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 255, 255)),
         }),
         Transparency = NumberSequence.new({
@@ -383,7 +384,7 @@ local function addGlassSweep(parent, animated)
         Position = UDim2.new(-0.55, 0, 0.5, 0),
         Size = UDim2.new(0.075, 0, 1.18, 0),
         Rotation = 16,
-        BackgroundColor3 = Color3.fromRGB(180, 244, 255),
+        BackgroundColor3 = Color3.fromRGB(238, 221, 181),
         BackgroundTransparency = 0.18,
         BorderSizePixel = 0,
         Active = false,
@@ -436,7 +437,7 @@ local function addSparkleLayer(parent, animated)
             AnchorPoint = Vector2.new(0.5, 0.5),
             Position = UDim2.fromScale(spot[1], spot[2]),
             Size = UDim2.fromOffset(spot[3], spot[3]),
-            BackgroundColor3 = (index % 2 == 0) and Color3.fromRGB(190, 174, 255) or Color3.fromRGB(170, 245, 255),
+            BackgroundColor3 = (index % 2 == 0) and Color3.fromRGB(202, 181, 137) or Color3.fromRGB(239, 224, 186),
             BackgroundTransparency = 0.42,
             BorderSizePixel = 0,
             Rotation = 45,
@@ -677,16 +678,16 @@ end
 local function makeButton(parent, theme, label, height)
     local button = make("TextButton", {
         AutoButtonColor = false,
-        BackgroundColor3 = theme.Surface2,
+        BackgroundColor3 = Color3.fromRGB(40, 41, 47),
         BorderSizePixel = 0,
         Size = UDim2.new(1, 0, 0, height or 38),
         Text = "",
     }, parent)
     corner(button, 9)
     local outline, glassGradient = applyGlass(button, theme, {
-        BackgroundTransparency = 0.18,
-        Tint = 0.07,
-        StrokeTransparency = 0.48,
+        BackgroundTransparency = 0.08,
+        Tint = 0.035,
+        StrokeTransparency = 0.68,
         Animated = false,
     })
     local buttonScale = make("UIScale", { Scale = 1 }, button)
@@ -941,18 +942,66 @@ local function createContentPage(parent, theme)
         BorderSizePixel = 0,
         Size = UDim2.fromScale(1, 1),
         CanvasSize = UDim2.new(),
-        AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        AutomaticCanvasSize = Enum.AutomaticSize.None,
         ScrollBarThickness = 3,
         ScrollBarImageColor3 = theme.Accent,
+        ScrollBarImageTransparency = 0.18,
         Visible = false,
         Position = UDim2.fromOffset(10, 0),
+        ScrollingDirection = Enum.ScrollingDirection.Y,
+        ElasticBehavior = Enum.ElasticBehavior.WhenScrollable,
     }, parent)
-    padding(page, 2, 8, 3, 8)
-    make("UIListLayout", {
-        Padding = UDim.new(0, 10),
-        SortOrder = Enum.SortOrder.LayoutOrder,
+    padding(page, 8, 12, 8, 12)
+
+    local leftColumn = make("Frame", {
+        Name = "DashboardColumnLeft",
+        BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(0, 8),
+        Size = UDim2.new(0.5, -7, 0, 0),
+        AutomaticSize = Enum.AutomaticSize.Y,
     }, page)
-    return page
+    local rightColumn = make("Frame", {
+        Name = "DashboardColumnRight",
+        BackgroundTransparency = 1,
+        Position = UDim2.new(0.5, 7, 0, 8),
+        Size = UDim2.new(0.5, -7, 0, 0),
+        AutomaticSize = Enum.AutomaticSize.Y,
+    }, page)
+    local leftLayout = make("UIListLayout", {
+        Padding = UDim.new(0, 12),
+        SortOrder = Enum.SortOrder.LayoutOrder,
+    }, leftColumn)
+    local rightLayout = make("UIListLayout", {
+        Padding = UDim.new(0, 12),
+        SortOrder = Enum.SortOrder.LayoutOrder,
+    }, rightColumn)
+
+    local function updateGridLayout()
+        if not page.Parent then return end
+        local twoColumns = page.AbsoluteSize.X >= 680
+        local leftHeight = leftLayout.AbsoluteContentSize.Y
+        local rightHeight = rightLayout.AbsoluteContentSize.Y
+        if twoColumns then
+            leftColumn.Position = UDim2.fromOffset(0, 8)
+            leftColumn.Size = UDim2.new(0.5, -7, 0, 0)
+            rightColumn.Position = UDim2.new(0.5, 7, 0, 8)
+            rightColumn.Size = UDim2.new(0.5, -7, 0, 0)
+            page.CanvasSize = UDim2.new(0, 0, 0, math.max(leftHeight, rightHeight) + 22)
+        else
+            leftColumn.Position = UDim2.fromOffset(0, 8)
+            leftColumn.Size = UDim2.new(1, 0, 0, 0)
+            rightColumn.Position = UDim2.new(0, 0, 0, leftHeight + 20)
+            rightColumn.Size = UDim2.new(1, 0, 0, 0)
+            page.CanvasSize = UDim2.new(0, 0, 0, leftHeight + rightHeight + 34)
+        end
+    end
+
+    leftLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(updateGridLayout)
+    rightLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(updateGridLayout)
+    page:GetPropertyChangedSignal("AbsoluteSize"):Connect(updateGridLayout)
+    task.defer(updateGridLayout)
+
+    return page, {leftColumn, rightColumn}
 end
 
 local function getViewportSize()
@@ -978,12 +1027,11 @@ end
 function PhongUI:CreateWindow(options)
     options = options or {}
     local theme = Themes[options.Theme or "Aurora"] or Themes.Aurora
-    -- A smaller default and sensible upper bounds keep the menu compact.
-    -- The viewport fitter below reduces it further when the game window is smaller.
-    local requestedWidth = math.clamp(tonumber(options.Width) or 600, 280, 600)
-    local requestedHeight = math.clamp(tonumber(options.Height) or 390, 260, 390)
+    -- Dashboard-first defaults; fitWindowSize still adapts to small windows and mobile.
+    local requestedWidth = math.clamp(tonumber(options.Width) or 1080, 360, 1400)
+    local requestedHeight = math.clamp(tonumber(options.Height) or 690, 300, 960)
     local width, height = fitWindowSize(requestedWidth, requestedHeight)
-    local sidebarWidth = math.clamp(math.floor(width * 0.235), 82, 160)
+    local sidebarWidth = math.clamp(math.floor(width * 0.235), 118, 270)
     local title = tostring(options.Title or "PhongUI")
     local animateAurora = options.AuroraAnimation ~= false
     local liquidGlass = options.LiquidGlass ~= false
@@ -1045,35 +1093,95 @@ function PhongUI:CreateWindow(options)
     local topbar = make("Frame", {
         Name = "Topbar",
         Position = UDim2.fromOffset(0, 4),
-        Size = UDim2.new(1, 0, 0, 54),
-        BackgroundColor3 = theme.Surface,
-        BackgroundTransparency = 0.2,
+        Size = UDim2.new(1, 0, 0, 62),
+        BackgroundColor3 = Color3.fromRGB(17, 18, 21),
+        BackgroundTransparency = 0.08,
         BorderSizePixel = 0,
         Active = true,
+        ZIndex = 5,
     }, root)
     applyGlass(topbar, theme, {
-        BackgroundTransparency = 0.2,
-        Tint = 0.08 * glassIntensity,
-        StrokeTransparency = 0.7,
+        BackgroundTransparency = 0.08,
+        Tint = 0.035 * glassIntensity,
+        StrokeTransparency = 0.76,
         Animated = glassAnimationEnabled,
         AnimateStroke = false,
-        Speed = 10,
+        Speed = 12,
     })
 
-    local titleLabel = textLabel(topbar, title, 17, theme.Text, Enum.Font.GothamBold)
-    titleLabel.Position = UDim2.fromOffset(18, 0)
-    titleLabel.Size = UDim2.new(1, -115, 1, 0)
+    local brandMark = make("Frame", {
+        Name = "BrandMark",
+        Position = UDim2.fromOffset(16, 13),
+        Size = UDim2.fromOffset(36, 36),
+        BackgroundColor3 = theme.Accent:Lerp(theme.Surface2, 0.75),
+        BorderSizePixel = 0,
+        ZIndex = 6,
+    }, topbar)
+    corner(brandMark, 10)
+    stroke(brandMark, theme.Accent, 0.42, 1)
+    local brandGlyph = textLabel(brandMark, tostring(options.BrandGlyph or string.sub(title, 1, 1)):upper(), 15, theme.Accent, Enum.Font.GothamBlack)
+    brandGlyph.Size = UDim2.fromScale(1, 1)
+    brandGlyph.TextXAlignment = Enum.TextXAlignment.Center
+    brandGlyph.ZIndex = 7
 
-    local subtitle = textLabel(topbar, "AURORA INTERFACE", 9, theme.Muted, Enum.Font.GothamMedium)
-    subtitle.Position = UDim2.fromOffset(19, 32)
-    subtitle.Size = UDim2.new(1, -120, 0, 13)
+    local titleLabel = textLabel(topbar, title, 16, theme.Text, Enum.Font.GothamBold)
+    titleLabel.Position = UDim2.fromOffset(62, 7)
+    titleLabel.Size = UDim2.new(0.55, -70, 0, 26)
+    titleLabel.ZIndex = 6
+
+    local versionChip = make("Frame", {
+        Name = "VersionChip",
+        Position = UDim2.fromOffset(0, 0),
+        Size = UDim2.fromOffset(54, 20),
+        BackgroundColor3 = Color3.fromRGB(58, 52, 39),
+        BackgroundTransparency = 0.12,
+        BorderSizePixel = 0,
+        ZIndex = 6,
+    }, topbar)
+    versionChip.Position = UDim2.fromOffset(62 + math.clamp(#title * 9, 80, 210) + 8, 20)
+    corner(versionChip, 8)
+    local versionText = textLabel(versionChip, tostring(options.Version or "v1.23"), 9, theme.Accent, Enum.Font.GothamBold)
+    versionText.Size = UDim2.fromScale(1, 1)
+    versionText.TextXAlignment = Enum.TextXAlignment.Center
+    versionText.ZIndex = 7
+
+    local subtitle = textLabel(topbar, tostring(options.Subtitle or "DASHBOARD  /  CONFIGURATION"), 9, theme.Muted, Enum.Font.GothamMedium)
+    subtitle.Position = UDim2.fromOffset(63, 34)
+    subtitle.Size = UDim2.new(0.6, -70, 0, 15)
+    subtitle.ZIndex = 6
+
+    local statusPill = make("Frame", {
+        Name = "StatusPill",
+        AnchorPoint = Vector2.new(1, 0.5),
+        Position = UDim2.new(1, -118, 0.5, 0),
+        Size = UDim2.fromOffset(88, 30),
+        BackgroundColor3 = Color3.fromRGB(36, 38, 40),
+        BackgroundTransparency = 0.12,
+        BorderSizePixel = 0,
+        ZIndex = 6,
+    }, topbar)
+    corner(statusPill, 15)
+    stroke(statusPill, theme.Stroke, 0.72, 1)
+    local statusDot = make("Frame", {
+        AnchorPoint = Vector2.new(0, 0.5),
+        Position = UDim2.new(0, 12, 0.5, 0),
+        Size = UDim2.fromOffset(7, 7),
+        BackgroundColor3 = Color3.fromRGB(111, 218, 188),
+        BorderSizePixel = 0,
+        ZIndex = 7,
+    }, statusPill)
+    corner(statusDot, 99)
+    local statusLabel = textLabel(statusPill, "Ready", 10, theme.Text, Enum.Font.GothamMedium)
+    statusLabel.Position = UDim2.fromOffset(25, 0)
+    statusLabel.Size = UDim2.new(1, -30, 1, 0)
+    statusLabel.ZIndex = 7
 
     local minimize = make("TextButton", {
         Name = "Minimize",
         AutoButtonColor = false,
         BackgroundColor3 = theme.Surface2,
-        Position = UDim2.new(1, -75, 0, 13),
-        Size = UDim2.fromOffset(25, 25),
+        Position = UDim2.new(1, -76, 0, 18),
+        Size = UDim2.fromOffset(28, 28),
         Text = "–",
         TextColor3 = theme.Text,
         TextSize = 20,
@@ -1099,8 +1207,8 @@ function PhongUI:CreateWindow(options)
         Name = "Close",
         AutoButtonColor = false,
         BackgroundColor3 = theme.Surface2,
-        Position = UDim2.new(1, -42, 0, 13),
-        Size = UDim2.fromOffset(25, 25),
+        Position = UDim2.new(1, -40, 0, 18),
+        Size = UDim2.fromOffset(28, 28),
         Text = "×",
         TextColor3 = theme.Text,
         TextSize = 18,
@@ -1163,48 +1271,127 @@ function PhongUI:CreateWindow(options)
 
     local body = make("Frame", {
         Name = "Body",
-        Position = UDim2.fromOffset(0, 58),
-        Size = UDim2.new(1, 0, 1, -58),
+        Position = UDim2.fromOffset(0, 66),
+        Size = UDim2.new(1, 0, 1, -66),
         BackgroundTransparency = 1,
     }, root)
 
-    -- Scrollable tab rail: keeps the sidebar compact when many tabs are added.
+    -- Left navigation rail: quick search, navigation caption, tab items and footer.
     local sidebar = make("ScrollingFrame", {
         Name = "Sidebar",
-        Position = UDim2.fromOffset(12, 12),
-        Size = UDim2.new(0, sidebarWidth, 1, -24),
-        BackgroundColor3 = theme.Surface,
-        BackgroundTransparency = 0.2,
+        Position = UDim2.fromOffset(12, 10),
+        Size = UDim2.new(0, sidebarWidth, 1, -20),
+        BackgroundColor3 = Color3.fromRGB(17, 18, 22),
+        BackgroundTransparency = 0.025,
         BorderSizePixel = 0,
         CanvasSize = UDim2.new(0, 0, 0, 0),
         AutomaticCanvasSize = Enum.AutomaticSize.Y,
         ScrollingDirection = Enum.ScrollingDirection.Y,
         ScrollBarThickness = 3,
         ScrollBarImageColor3 = theme.Accent,
-        ScrollBarImageTransparency = 0.15,
+        ScrollBarImageTransparency = 0.22,
         ElasticBehavior = Enum.ElasticBehavior.WhenScrollable,
         ClipsDescendants = true,
     }, body)
-    corner(sidebar, 11)
+    corner(sidebar, 14)
     applyGlass(sidebar, theme, {
-        BackgroundTransparency = 0.2,
-        Tint = 0.07 * glassIntensity,
-        StrokeTransparency = 0.62,
+        BackgroundTransparency = 0.025,
+        Tint = 0.025 * glassIntensity,
+        StrokeTransparency = 0.76,
         Animated = glassAnimationEnabled,
-        Speed = 10,
+        Speed = 13,
     })
-    padding(sidebar, 8, 8, 9, 9)
+    padding(sidebar, 10, 10, 12, 12)
     local tabList = make("UIListLayout", {
-        Padding = UDim.new(0, 6),
+        Padding = UDim.new(0, 7),
         SortOrder = Enum.SortOrder.LayoutOrder,
     }, sidebar)
 
+    local searchShell = make("Frame", {
+        Name = "QuickSearch",
+        BackgroundColor3 = Color3.fromRGB(30, 31, 36),
+        BackgroundTransparency = 0.06,
+        BorderSizePixel = 0,
+        Size = UDim2.new(1, 0, 0, 40),
+        LayoutOrder = 0,
+    }, sidebar)
+    corner(searchShell, 20)
+    stroke(searchShell, theme.Stroke, 0.72, 1)
+    local searchGlyph = textLabel(searchShell, "⌕", 20, theme.Muted, Enum.Font.GothamMedium)
+    searchGlyph.Position = UDim2.fromOffset(12, 0)
+    searchGlyph.Size = UDim2.fromOffset(20, 40)
+    searchGlyph.TextXAlignment = Enum.TextXAlignment.Center
+    local searchBox = make("TextBox", {
+        Name = "SearchInput",
+        BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(38, 0),
+        Size = UDim2.new(1, -48, 1, 0),
+        ClearTextOnFocus = false,
+        PlaceholderText = "Quick search...",
+        PlaceholderColor3 = Color3.fromRGB(135, 137, 144),
+        Text = "",
+        TextColor3 = theme.Text,
+        TextSize = 12,
+        Font = Enum.Font.Gotham,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        BorderSizePixel = 0,
+        ZIndex = 3,
+    }, searchShell)
+
+    local navigationLabel = textLabel(sidebar, "NAVIGATION", 9, theme.Muted, Enum.Font.GothamBold)
+    navigationLabel.Name = "NavigationCaption"
+    navigationLabel.Position = UDim2.new(0, 7, 0, 0)
+    navigationLabel.Size = UDim2.new(1, -14, 0, 20)
+    navigationLabel.LayoutOrder = 1
+
+    local sidebarFooter = textLabel(sidebar, "PHONGUI  •  DASHBOARD", 8, theme.Muted, Enum.Font.Code)
+    sidebarFooter.Name = "SidebarFooter"
+    sidebarFooter.Size = UDim2.new(1, -8, 0, 22)
+    sidebarFooter.LayoutOrder = 999999
+
     local pageHolder = make("Frame", {
         Name = "Pages",
-        Position = UDim2.fromOffset(sidebarWidth + 24, 12),
-        Size = UDim2.new(1, -(sidebarWidth + 36), 1, -24),
+        Position = UDim2.fromOffset(sidebarWidth + 24, 10),
+        Size = UDim2.new(1, -(sidebarWidth + 36), 1, -20),
         BackgroundTransparency = 1,
     }, body)
+
+    local contentHeader = make("Frame", {
+        Name = "ContentHeader",
+        Position = UDim2.fromOffset(0, 0),
+        Size = UDim2.new(1, 0, 0, 68),
+        BackgroundTransparency = 1,
+    }, pageHolder)
+    local mainPageTitle = textLabel(contentHeader, "Dashboard", 21, theme.Text, Enum.Font.GothamBold)
+    mainPageTitle.Position = UDim2.fromOffset(8, 2)
+    mainPageTitle.Size = UDim2.new(1, -190, 0, 29)
+    local mainPageSubtitle = textLabel(contentHeader, "Workspace / Select a navigation item", 11, theme.Muted, Enum.Font.Gotham)
+    mainPageSubtitle.Position = UDim2.fromOffset(9, 34)
+    mainPageSubtitle.Size = UDim2.new(1, -190, 0, 20)
+    local contentModeLabel = textLabel(contentHeader, "DASHBOARD VIEW", 9, theme.Muted, Enum.Font.Code)
+    contentModeLabel.AnchorPoint = Vector2.new(1, 0.5)
+    contentModeLabel.Position = UDim2.new(1, -8, 0.5, 0)
+    contentModeLabel.Size = UDim2.fromOffset(135, 20)
+    contentModeLabel.TextXAlignment = Enum.TextXAlignment.Right
+    contentModeLabel.Visible = width - sidebarWidth > 560
+    statusPill.Visible = width > 660
+
+    local headerRule = make("Frame", {
+        Name = "ContentHeaderRule",
+        Position = UDim2.new(0, 0, 0, 68),
+        Size = UDim2.new(1, 0, 0, 1),
+        BackgroundColor3 = theme.Stroke,
+        BackgroundTransparency = 0.55,
+        BorderSizePixel = 0,
+    }, pageHolder)
+
+    local pageViewport = make("Frame", {
+        Name = "PageViewport",
+        Position = UDim2.fromOffset(0, 78),
+        Size = UDim2.new(1, 0, 1, -78),
+        BackgroundTransparency = 1,
+        ClipsDescendants = true,
+    }, pageHolder)
 
     local window = {
         ScreenGui = screen,
@@ -1348,6 +1535,11 @@ function PhongUI:CreateWindow(options)
             if tab.TextLabel then
                 tween(tab.TextLabel, duration * 0.94, { TextTransparency = 0 }, Enum.EasingStyle.Sine)
             end
+            if tab.IconLabel then tab.IconLabel.TextTransparency = 0 end
+            if tab.Button and tab.Button.Parent then
+                local query = string.lower(tostring(searchBox.Text or ""))
+                tab.Button.Visible = query == "" or string.find(string.lower(tab.Name), query, 1, true) ~= nil
+            end
             if window.ActiveTab == tab then
                 tab.Page.Visible = true
                 tab.Page.Position = UDim2.fromOffset(10, 0)
@@ -1362,10 +1554,13 @@ function PhongUI:CreateWindow(options)
         for _, tab in ipairs(window.Tabs) do
             tab.Deployed = true
             if tab.Button and tab.Button.Parent then
-                tab.Button.Visible = true
+                local query = string.lower(tostring(searchBox.Text or ""))
+                local matches = query == "" or string.find(string.lower(tab.Name), query, 1, true) ~= nil
+                tab.Button.Visible = matches
                 tab.Button.BackgroundTransparency = 0.08
             end
             if tab.TextLabel then tab.TextLabel.TextTransparency = 0 end
+            if tab.IconLabel then tab.IconLabel.TextTransparency = 0 end
             if tab.ButtonScale then tab.ButtonScale.Scale = 1 end
             if window.ActiveTab == tab and tab.Page then tab.Page.Visible = true end
         end
@@ -1469,10 +1664,10 @@ function PhongUI:CreateWindow(options)
             root.BackgroundTransparency = glassTransparency
             rootStroke.Transparency = 0.2
             topbar.Position = UDim2.fromOffset(0, 4)
-            body.Position = UDim2.fromOffset(0, 58)
-            body.Size = UDim2.new(1, 0, 1, -58)
-            sidebar.Position = UDim2.fromOffset(12, 12)
-            pageHolder.Position = UDim2.fromOffset(sidebarWidth + 24, 12)
+            body.Position = UDim2.fromOffset(0, 66)
+            body.Size = UDim2.new(1, 0, 1, -66)
+            sidebar.Position = UDim2.fromOffset(12, 10)
+            pageHolder.Position = UDim2.fromOffset(sidebarWidth + 24, 10)
         end
     end
 
@@ -1481,12 +1676,17 @@ function PhongUI:CreateWindow(options)
         if window.Destroyed or not root.Parent then return end
 
         width, height = fitWindowSize(requestedWidth, requestedHeight)
-        sidebarWidth = math.clamp(math.floor(width * 0.235), 82, 160)
+        sidebarWidth = math.clamp(math.floor(width * 0.235), 118, 270)
 
-        root.Size = UDim2.fromOffset(width, minimized and 57 or height)
-        sidebar.Size = UDim2.new(0, sidebarWidth, 1, -24)
-        pageHolder.Position = UDim2.fromOffset(sidebarWidth + 24, 12)
-        pageHolder.Size = UDim2.new(1, -(sidebarWidth + 36), 1, -24)
+        root.Size = UDim2.fromOffset(width, minimized and 66 or height)
+        body.Position = UDim2.fromOffset(0, 66)
+        body.Size = UDim2.new(1, 0, 1, -66)
+        sidebar.Position = UDim2.fromOffset(12, 10)
+        sidebar.Size = UDim2.new(0, sidebarWidth, 1, -20)
+        pageHolder.Position = UDim2.fromOffset(sidebarWidth + 24, 10)
+        pageHolder.Size = UDim2.new(1, -(sidebarWidth + 36), 1, -20)
+        contentModeLabel.Visible = width - sidebarWidth > 560
+        statusPill.Visible = width > 660
 
         -- Re-center after a resolution change so the window cannot remain off-screen.
         root.Position = UDim2.fromScale(0.5, 0.5)
@@ -1852,22 +2052,43 @@ function PhongUI:CreateWindow(options)
         end)
     end
 
+    local defaultTabIcons = {
+        ["Auto farm"] = "◉",
+        Farm = "◉",
+        Overview = "◷",
+        ["Combat & skills"] = "⚔",
+        ["Visuals & ESP"] = "◎",
+        Settings = "☷",
+        Sea = "≈",
+    }
+
+    local function refreshTabSearch()
+        local query = string.lower(tostring(searchBox.Text or ""))
+        for _, registeredTab in ipairs(window.Tabs) do
+            local matches = query == "" or string.find(string.lower(registeredTab.Name), query, 1, true) ~= nil
+            registeredTab.Button.Visible = registeredTab.Deployed and matches
+        end
+    end
+
+    searchBox:GetPropertyChangedSignal("Text"):Connect(refreshTabSearch)
+
     function window:CreateTab(tabName)
         tabName = tostring(tabName or "Tab")
         local tabButton = make("TextButton", {
             Name = "Tab_" .. tabName:gsub("%W", ""),
             AutoButtonColor = false,
-            BackgroundColor3 = theme.Surface2,
-            BackgroundTransparency = tabStagingEnabled and 1 or 0.08,
-            Size = UDim2.new(1, 0, 0, 40),
+            BackgroundColor3 = Color3.fromRGB(31, 32, 37),
+            BackgroundTransparency = tabStagingEnabled and 1 or 0.12,
+            Size = UDim2.new(1, 0, 0, 42),
             Text = "",
             Visible = not tabStagingEnabled,
+            LayoutOrder = 10 + #window.Tabs,
         }, sidebar)
         corner(tabButton, 10)
         local tabOutline, tabGradient = applyGlass(tabButton, theme, {
-            BackgroundTransparency = 0.08,
-            Tint = 0.045 * glassIntensity,
-            StrokeTransparency = 0.52,
+            BackgroundTransparency = 0.12,
+            Tint = 0.035 * glassIntensity,
+            StrokeTransparency = 0.76,
             Thickness = 1,
             Animated = false,
         })
@@ -1876,17 +2097,24 @@ function PhongUI:CreateWindow(options)
             Gradient = tabGradient,
             TintBackground = false,
             Shine = true,
-            OutlineTransparency = 0.52,
-            HoverScale = 1.018,
-            PressScale = 0.985,
+            OutlineTransparency = 0.76,
+            HoverScale = 1.012,
+            PressScale = 0.988,
         })
         local tabButtonScale = make("UIScale", { Scale = tabStagingEnabled and 0.9 or 1 }, tabButton)
-        local tabText = textLabel(tabButton, tabName, 13, theme.Text:Lerp(theme.Muted, 0.28), Enum.Font.GothamMedium)
-        tabText.TextStrokeTransparency = 0.48
+        local tabIconValue = (type(options.TabIcons) == "table" and options.TabIcons[tabName]) or defaultTabIcons[tabName] or "◇"
+        local tabGlyph = textLabel(tabButton, tostring(tabIconValue), 15, theme.Muted, Enum.Font.GothamMedium)
+        tabGlyph.Name = "TabIcon"
+        tabGlyph.TextXAlignment = Enum.TextXAlignment.Center
+        tabGlyph.Position = UDim2.fromOffset(8, 0)
+        tabGlyph.Size = UDim2.fromOffset(25, 42)
+        tabGlyph.ZIndex = tabButton.ZIndex + 2
+        local tabText = textLabel(tabButton, tabName, 12, Color3.fromRGB(205, 205, 208), Enum.Font.GothamMedium)
+        tabText.TextStrokeTransparency = 0.58
         if tabStagingEnabled then tabText.TextTransparency = 1 end
         tabText.ZIndex = tabButton.ZIndex + 2
-        tabText.Position = UDim2.fromOffset(12, 0)
-        tabText.Size = UDim2.new(1, -22, 1, 0)
+        tabText.Position = UDim2.fromOffset(39, 0)
+        tabText.Size = UDim2.new(1, -48, 1, 0)
 
         local indicator = make("Frame", {
             Name = "ActiveIndicator",
@@ -1900,7 +2128,7 @@ function PhongUI:CreateWindow(options)
         corner(indicator, 3)
         addGradient(indicator, theme, glassAnimationEnabled)
 
-        local page = createContentPage(pageHolder, theme)
+        local page, pageColumns = createContentPage(pageViewport, theme)
         local pageScale = make("UIScale", { Scale = 1 }, page)
         local tab = {
             Name = tabName,
@@ -1912,6 +2140,7 @@ function PhongUI:CreateWindow(options)
             ButtonScale = tabButtonScale,
             Deployed = not tabStagingEnabled,
             Sections = {},
+            SectionColumnCounts = {0, 0},
         }
 
         local function selectTab()
@@ -1921,58 +2150,73 @@ function PhongUI:CreateWindow(options)
                 existing.Indicator.Visible = false
                 existing.Indicator.Size = UDim2.fromOffset(3, 0)
                 tween(existing.Button, 0.22, {
-                    BackgroundColor3 = theme.Surface:Lerp(theme.Surface2, 0.34),
-                    BackgroundTransparency = 0.08,
+                    BackgroundColor3 = Color3.fromRGB(31, 32, 37),
+                    BackgroundTransparency = 0.12,
                 }, Enum.EasingStyle.Sine)
                 if existing.Outline and existing.Outline.Parent then
                     tween(existing.Outline, 0.22, {
                         Color = theme.Stroke,
-                        Transparency = 0.58,
+                        Transparency = 0.76,
                     }, Enum.EasingStyle.Sine)
                 end
-                existing.TextLabel.TextColor3 = theme.Text:Lerp(theme.Muted, 0.28)
+                existing.TextLabel.TextColor3 = Color3.fromRGB(205, 205, 208)
                 existing.TextLabel.Font = Enum.Font.GothamMedium
+                if existing.IconLabel then existing.IconLabel.TextColor3 = theme.Muted end
             end
 
             page.Visible = tab.Deployed == true
+            mainPageTitle.Text = tabName
+            mainPageSubtitle.Text = "CONFIGURATION  /  " .. string.upper(tabName)
+            contentModeLabel.Text = string.format("%02d MODULES", #tab.Sections)
             page.Position = UDim2.fromOffset(15, 0)
             pageScale.Scale = 0.988
             tween(page, 0.32, { Position = UDim2.fromOffset(0, 0) }, Enum.EasingStyle.Quint)
             tween(pageScale, 0.34, { Scale = 1 }, Enum.EasingStyle.Back)
             window.ActiveTab = tab
             tween(tabButton, 0.24, {
-                BackgroundColor3 = theme.Accent:Lerp(theme.Surface2, 0.78),
-                BackgroundTransparency = 0.035,
+                BackgroundColor3 = Color3.fromRGB(57, 54, 45),
+                BackgroundTransparency = 0.04,
             }, Enum.EasingStyle.Sine)
             tween(tabOutline, 0.24, {
                 Color = theme.Accent,
-                Transparency = 0.12,
+                Transparency = 0.24,
             }, Enum.EasingStyle.Sine)
             tween(indicator, 0.28, { Size = UDim2.fromOffset(3, 20) }, Enum.EasingStyle.Back)
             indicator.Visible = true
             tabText.TextColor3 = theme.Text
             tabText.Font = Enum.Font.GothamBold
+            tabGlyph.TextColor3 = theme.Accent
+            tab.IconLabel = tabGlyph
         end
 
         tab.TextLabel = tabText
+        tab.IconLabel = tabGlyph
         tabButton.MouseButton1Click:Connect(selectTab)
         table.insert(window.Tabs, tab)
+        refreshTabSearch()
 
         function tab:CreateSection(sectionName)
+            local columnIndex = (self.SectionColumnCounts[1] <= self.SectionColumnCounts[2]) and 1 or 2
+            self.SectionColumnCounts[columnIndex] = self.SectionColumnCounts[columnIndex] + 1
+            local sectionParent = pageColumns[columnIndex]
+            local sectionOrder = self.SectionColumnCounts[columnIndex]
             local section = make("Frame", {
                 Name = "Section",
-                BackgroundColor3 = theme.Surface,
+                BackgroundColor3 = Color3.fromRGB(25, 26, 31),
+                BackgroundTransparency = 0.04,
                 BorderSizePixel = 0,
                 Size = UDim2.new(1, 0, 0, 45),
                 AutomaticSize = Enum.AutomaticSize.Y,
-            }, page)
-            corner(section, 11)
+                LayoutOrder = sectionOrder,
+            }, sectionParent)
+            corner(section, 14)
             applyGlass(section, theme, {
-                BackgroundTransparency = 0.22,
-                Tint = 0.075 * glassIntensity,
-                StrokeTransparency = 0.5,
+                BackgroundTransparency = 0.04,
+                Tint = 0.028 * glassIntensity,
+                StrokeTransparency = 0.72,
+                Thickness = 1,
                 Animated = glassAnimationEnabled,
-                Speed = 10,
+                Speed = 14,
             })
             local sectionScale = make("UIScale", { Scale = 0.985 }, section)
             task.defer(function()
@@ -1987,10 +2231,30 @@ function PhongUI:CreateWindow(options)
                 SortOrder = Enum.SortOrder.LayoutOrder,
             }, section)
 
-            local heading = textLabel(section, tostring(sectionName or "Section"), 13, theme.Accent, Enum.Font.GothamBold)
-            heading.Size = UDim2.new(1, 0, 0, 22)
-            heading.LayoutOrder = 0
-
+            local sectionHeader = make("Frame", {
+                Name = "SectionHeader",
+                BackgroundTransparency = 1,
+                Size = UDim2.new(1, 0, 0, 26),
+                LayoutOrder = 0,
+            }, section)
+            local heading = textLabel(sectionHeader, tostring(sectionName or "Section"), 13, theme.Text, Enum.Font.GothamBold)
+            heading.Position = UDim2.fromOffset(2, 0)
+            heading.Size = UDim2.new(1, -42, 1, 0)
+            heading.ZIndex = 3
+            local sectionCaret = textLabel(sectionHeader, "⌄", 14, theme.Muted, Enum.Font.GothamMedium)
+            sectionCaret.TextXAlignment = Enum.TextXAlignment.Center
+            sectionCaret.AnchorPoint = Vector2.new(1, 0)
+            sectionCaret.Position = UDim2.new(1, -2, 0, 0)
+            sectionCaret.Size = UDim2.fromOffset(22, 26)
+            sectionCaret.ZIndex = 3
+            local sectionDivider = make("Frame", {
+                Name = "SectionDivider",
+                Position = UDim2.new(0, -12, 1, 3),
+                Size = UDim2.new(1, 24, 0, 1),
+                BackgroundColor3 = theme.Stroke,
+                BackgroundTransparency = 0.68,
+                BorderSizePixel = 0,
+            }, sectionHeader)
             local api = {}
 
             function api:CreateButton(control)
@@ -2031,23 +2295,24 @@ function PhongUI:CreateWindow(options)
                 control = control or {}
                 local value = control.Default == true
                 local row = make("Frame", {
-                    BackgroundColor3 = theme.Surface2,
+                    BackgroundColor3 = Color3.fromRGB(39, 40, 46),
+                    BackgroundTransparency = 0.03,
                     BorderSizePixel = 0,
-                    Size = UDim2.new(1, 0, 0, 38),
+                    Size = UDim2.new(1, 0, 0, 42),
                     LayoutOrder = 1 + #section:GetChildren(),
                 }, section)
                 corner(row, 9)
                 local rowOutline, rowGradient = applyGlass(row, theme, {
-                    BackgroundTransparency = 0.18,
-                    Tint = 0.055 * glassIntensity,
-                    StrokeTransparency = 0.72,
+                    BackgroundTransparency = 0.03,
+                    Tint = 0.025 * glassIntensity,
+                    StrokeTransparency = 0.78,
                     Animated = glassAnimationEnabled,
                     AnimateStroke = false,
                     Speed = 12,
                 })
-                local label = textLabel(row, tostring(control.Name or "Toggle"), 12, theme.Text, Enum.Font.GothamMedium)
-                label.Position = UDim2.fromOffset(11, 0)
-                label.Size = UDim2.new(1, -65, 1, 0)
+                local label = textLabel(row, tostring(control.Name or "Toggle"), 13, theme.Text, Enum.Font.GothamSemibold)
+                label.Position = UDim2.fromOffset(13, 0)
+                label.Size = UDim2.new(1, -72, 1, 0)
                 local track = make("Frame", {
                     AnchorPoint = Vector2.new(1, 0.5),
                     Position = UDim2.new(1, -10, 0.5, 0),
@@ -3643,6 +3908,9 @@ function PhongUI:CreateWindow(options)
             end
 
             table.insert(tab.Sections, api)
+            if window.ActiveTab == tab then
+                contentModeLabel.Text = string.format("%02d MODULES", #tab.Sections)
+            end
             return api
         end
 
@@ -3716,7 +3984,7 @@ function PhongUI:CreateWindow(options)
         body.Position = UDim2.fromOffset(0, 76)
         body.Size = UDim2.new(1, 0, 1, -76)
         sidebar.Position = UDim2.fromOffset(-14, 12)
-        pageHolder.Position = UDim2.fromOffset(sidebarWidth + 38, 12)
+        pageHolder.Position = UDim2.fromOffset(sidebarWidth + 38, 10)
 
         local veil = make("Frame", {
             Name = "AuroraBootVeil",
@@ -4004,11 +4272,11 @@ function PhongUI:CreateWindow(options)
         addEntranceTween(rootStroke, 0.48, { Transparency = 0.2 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 0.7)
         addEntranceTween(topbar, 0.78, { Position = UDim2.fromOffset(0, 4) }, Enum.EasingStyle.Back, Enum.EasingDirection.Out, 0.16)
         addEntranceTween(body, 0.88, {
-            Position = UDim2.fromOffset(0, 58),
-            Size = UDim2.new(1, 0, 1, -58),
+            Position = UDim2.fromOffset(0, 66),
+            Size = UDim2.new(1, 0, 1, -66),
         }, Enum.EasingStyle.Quint, Enum.EasingDirection.Out, 0.25)
         addEntranceTween(sidebar, 0.76, { Position = UDim2.fromOffset(12, 12) }, Enum.EasingStyle.Back, Enum.EasingDirection.Out, 0.48)
-        addEntranceTween(pageHolder, 0.82, { Position = UDim2.fromOffset(sidebarWidth + 24, 12) }, Enum.EasingStyle.Quint, Enum.EasingDirection.Out, 0.62)
+        addEntranceTween(pageHolder, 0.82, { Position = UDim2.fromOffset(sidebarWidth + 24, 10) }, Enum.EasingStyle.Quint, Enum.EasingDirection.Out, 0.62)
 
         -- Reticle spins in opposing directions while the core powers on.
         addEntranceTween(outerRing, 2.65, { Rotation = 336 }, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, 0.12)
@@ -4098,10 +4366,10 @@ function PhongUI:CreateWindow(options)
                     root.BackgroundTransparency = glassTransparency
                     rootStroke.Transparency = 0.2
                     topbar.Position = UDim2.fromOffset(0, 4)
-                    body.Position = UDim2.fromOffset(0, 58)
-                    body.Size = UDim2.new(1, 0, 1, -58)
-                    sidebar.Position = UDim2.fromOffset(12, 12)
-                    pageHolder.Position = UDim2.fromOffset(sidebarWidth + 24, 12)
+                    body.Position = UDim2.fromOffset(0, 66)
+                    body.Size = UDim2.new(1, 0, 1, -66)
+                    sidebar.Position = UDim2.fromOffset(12, 10)
+                    pageHolder.Position = UDim2.fromOffset(sidebarWidth + 24, 10)
                 end
             end
         end)
@@ -4113,7 +4381,7 @@ function PhongUI:CreateWindow(options)
 end
 
 function PhongUI:GetVersion()
-    return "1.22-AuroraCrystal-TabReadability"
+    return "1.23-AuroraCrystal-DashboardGlass"
 end
 
 function PhongUI:GetThemes()
