@@ -57,13 +57,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-   OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {2, 1, 2, 2, 2, 2},
-    TabBatchDelay       = 10,
-    TabRevealStagger    = 10,
 })
 
 -- =====================================================
@@ -2122,9 +2115,9 @@ FarmSection:CreateSlider({
 
 local SelectedFarm = FarmSection:CreateSelectionBox({
     Name = "Select Farm",
-    Options = { "Farm Level", "Farm Bones" },
+    Options = { "Farm Level", "Farm Bones", "Farm Katakuri" },
     Placeholder = "Choose farming mode",
-    Height = 90,
+    Height = 120,
 })
 
 -- BNN-style weapon category selector (Melee / Sword / Blox Fruit).
@@ -3890,11 +3883,249 @@ local function farmBonesLoop()
     FarmStatus:Set("Status: Idle")
 end
 
+-- =====================================================
+-- FARM KATAKURI — port từ bnn FarmMethod (line 7549-7557 và 22141, nhánh "Farm Katakuri")
+-- Dữ liệu: bảng quest bnn line 1660-1692 (CakeQuest2, NPC và spawn từng mob), danh sách mob bnn line 6944.
+-- Flow:
+--   1. Có Cake Prince (trong ReplicatedStorage hoặc Enemies) và không bật Ignore → đánh boss trước.
+--   2. Bật Auto Quest: nhận CakeQuest2 (Baking Staff lv 2250, Head Baker lv 2275) rồi chỉ đánh mob của quest.
+--      Tắt Auto Quest: đánh cả 4 mob Cake Land.
+--   3. Không thấy mob → bay tới điểm spawn (Y+60) như Farm Bones.
+-- Bỏ qua: Hop Find Katakuri (cần SpecialHop dùng dữ liệu từ máy chủ ngoài), Double Quest, Train Quest.
+-- Dùng chung công tắc "Auto Quest" với Farm Bones. Để là global vì hub gần chạm giới hạn 200 local.
+-- =====================================================
+PhongKata = { ignoreBoss = false }
+
+function PhongKata.Loop()
+    local KATA_QUEST   = "CakeQuest2"
+    local QUEST_NPC_CF = CFrame.new(-1928.31763, 37.7296638, -12840.626)
+    local KATA_MOBS    = { "Baking Staff", "Head Baker", "Cake Guard", "Cookie Crafter" }
+    local KATA_SPAWNS  = {
+        CFrame.new(-1818.347900390625,  93.41275787353516, -12887.66015625),  -- Baking Staff
+        CFrame.new(-2288.795166015625, 106.9419174194336,  -12811.111328125), -- Head Baker
+        CFrame.new(-1817.9747314453125, 209.5632781982422, -12288.9228515625), -- Cake Guard
+        CFrame.new(-2286.684326171875, 146.5656280517578,  -12226.8818359375), -- Cookie Crafter
+    }
+    local SPAWN_BY_MOB = {}
+    for i, name in ipairs(KATA_MOBS) do SPAWN_BY_MOB[name] = KATA_SPAWNS[i] end
+    local spawnIndex = 1
+
+    local questState = { nextRequestAt = 0, pendingMob = nil, pendingUntil = 0, nextAbandonAt = 0, acceptedAt = 0, seenActive = false, lastActiveAt = 0, lastActiveMob = nil }
+
+    -- Quest CakeQuest2 tốt nhất theo level: đọc dữ liệu game, thiếu thì dùng mốc cứng của bnn (2250 → #1, 2275 → #2)
+    local function GetKataQuest()
+        local ok, level = pcall(function() return lp.Data.Level.Value end)
+        if not ok or type(level) ~= "number" then return nil end
+        local best
+        pcall(function()
+            local group = QuestsModule and QuestsModule[KATA_QUEST]
+            if not group then return end
+            local bestReq = 0
+            for id, def in pairs(group) do
+                if type(def) == "table" and type(def.LevelReq) == "number" and def.Task
+                    and def.LevelReq <= level and def.LevelReq >= bestReq then
+                    local mob = next(def.Task)
+                    if mob then bestReq = def.LevelReq; best = { Id = id, Mob = mob } end
+                end
+            end
+        end)
+        if best then return best end
+        if level >= 2275 then return { Id = 2, Mob = "Head Baker" } end
+        if level >= 2250 then return { Id = 1, Mob = "Baking Staff" } end
+        return nil
+    end
+
+    local function FindCakePrince()
+        local enemies = workspace:FindFirstChild("Enemies")
+        for _, parent in ipairs({ ReplicatedStorage, enemies }) do
+            for _, o in ipairs(parent:GetChildren()) do
+                if o.Name == "Cake Prince" then
+                    local h = o:FindFirstChildOfClass("Humanoid")
+                    if h and h.Health > 0 and o:FindFirstChild("HumanoidRootPart") then return o end
+                end
+            end
+        end
+        return nil
+    end
+
+    -- Cake Land nằm ở Sea 3 (ThreeWorld), giống Farm Bones
+    local isInSea3 = false
+    for _, id in ipairs({ 7449423635, 100117331123089 }) do
+        if game.PlaceId == id then isInSea3 = true break end
+    end
+    if not isInSea3 then
+        FarmStatus:Set("Status: ⚠️ Not in Sea 3! Travelling...")
+        Window:Notify({ Title = "PhongdzHub", Content = "Katakuri cần Sea 3 — đang travel...", Duration = 4 })
+        local ok, err = pcall(function() CommF:InvokeServer("TravelZou") end)
+        if not ok then FarmStatus:Set("Status: ❌ Travel failed: " .. tostring(err)) end
+        farmRunning = false
+        task.defer(function()
+            if StartFarm then pcall(function() StartFarm:Set(false) end) end
+        end)
+        return
+    end
+
+    while farmRunning and farmMode == "Farm Katakuri" do
+        task.wait()
+
+        local ok, err = pcall(function()
+            local char = lp.Character
+            local hum  = char and char:FindFirstChildOfClass("Humanoid")
+            local hrp  = char and char:FindFirstChild("HumanoidRootPart")
+            if not hum or hum.Health <= 0 or not hrp then
+                FarmStatus:Set("Status: Waiting for character...")
+                task.wait(1)
+                return
+            end
+
+            -- ===== BOSS: Cake Prince (bnn: CheckNameBoss rồi sizepart, toTarget (7,20,0), ClickM1) =====
+            if not PhongKata.ignoreBoss then
+                local boss = FindCakePrince()
+                if boss then
+                    FarmStatus:Set("Status: Đánh Cake Prince...")
+                    repeat
+                        task.wait()
+                        local c2   = lp.Character
+                        local hum2 = c2 and c2:FindFirstChildOfClass("Humanoid")
+                        local hrp2 = c2 and c2:FindFirstChild("HumanoidRootPart")
+                        if not hum2 or hum2.Health <= 0 or not hrp2 then break end
+                        local bossHrp = boss:FindFirstChild("HumanoidRootPart")
+                        if not bossHrp then break end
+                        SizePart(boss)
+                        pcall(SkillApi.AimAt, boss)
+                        if not MasteryStep(boss) then
+                            ClickM1(boss)
+                            pcall(UseFarmSkills)
+                        end
+                        BnnToTarget(bossHrp.CFrame * CFrame.new(7, 20, 0))
+                        local bh = boss:FindFirstChildOfClass("Humanoid")
+                    until not farmRunning
+                        or farmMode ~= "Farm Katakuri"
+                        or not boss.Parent
+                        or not bh
+                        or bh.Health <= 0
+                    return
+                end
+            end
+
+            -- ===== QUEST CakeQuest2 (giống nhánh Auto Quest của Farm Bones) =====
+            local targets = KATA_MOBS
+            if autoQuestEnabled then
+                local quest = GetKataQuest()
+                local hasNow = HasQuest()
+                if hasNow then
+                    questState.lastActiveAt  = tick()
+                    questState.lastActiveMob = ActiveQuestMob() or questState.lastActiveMob
+                end
+                local questActive = hasNow or tick() - questState.lastActiveAt < 3
+                if not quest then
+                    FarmStatus:Set("Status: Auto Quest cần level >= 2250, đang đánh không quest")
+                elseif questActive then
+                    questState.seenActive = true
+                    local active = questState.lastActiveMob
+                    if active and not table.find(KATA_MOBS, active) then
+                        -- quest không thuộc Cake Land → bỏ để nhận lại đúng quest
+                        if tick() >= questState.nextAbandonAt then
+                            questState.nextAbandonAt = tick() + 5
+                            pcall(function() CommF:InvokeServer("AbandonQuest") end)
+                            FarmStatus:Set("Status: Bỏ quest không thuộc Cake Land...")
+                        end
+                        return
+                    end
+                    targets = { active or quest.Mob }
+                elseif questState.pendingMob and tick() < questState.pendingUntil then
+                    targets = { questState.pendingMob }
+                elseif tick() >= questState.nextRequestAt
+                    and not (questState.acceptedAt > 0 and not questState.seenActive
+                             and tick() - questState.acceptedAt < 90) then
+                    if (QUEST_NPC_CF.Position - hrp.Position).Magnitude > 8 then
+                        BnnToTarget(QUEST_NPC_CF * CFrame.new(0, 4, 2), true)
+                        FarmStatus:Set("Status: Flying to Quest NPC... " .. QuestSignalText())
+                        return
+                    end
+                    FarmStatus:Set("Status: Đang nhận quest...")
+                    local okReq, resp = pcall(function()
+                        return CommF:InvokeServer("StartQuest", KATA_QUEST, quest.Id)
+                    end)
+                    task.wait(0.4)
+                    if (okReq and (resp == 0 or resp == true)) or HasQuest() then
+                        questState.pendingMob    = quest.Mob
+                        questState.pendingUntil  = tick() + 2.5
+                        questState.nextRequestAt = tick() + 15
+                        questState.acceptedAt    = tick()
+                        questState.seenActive    = false
+                        questState.lastActiveMob = nil
+                        FarmStatus:Set("Status: Đã nhận quest → " .. quest.Mob .. " ✅")
+                    else
+                        questState.nextRequestAt = tick() + 30
+                        FarmStatus:Set("Status: Không nhận được quest (" .. tostring(resp) .. "), đánh không quest")
+                    end
+                    return
+                end
+            end
+
+            -- ===== MOB =====
+            local mob = FindNearestMob(targets)
+            if not mob then
+                local single  = #targets == 1 and SPAWN_BY_MOB[targets[1]] or nil
+                local spawnCF = single or KATA_SPAWNS[spawnIndex]
+                if (spawnCF.Position - hrp.Position).Magnitude <= 100 then
+                    if not single then spawnIndex = spawnIndex % #KATA_SPAWNS + 1 end
+                    task.wait(0.25)
+                else
+                    BnnToTarget(spawnCF * CFrame.new(0, 60, 0))
+                end
+                FarmStatus:Set(single
+                    and ("Status: Waiting for " .. targets[1] .. " to spawn...")
+                    or  ("Status: Searching Cake Land mobs (spawn " .. spawnIndex .. "/" .. #KATA_SPAWNS .. ")..."))
+                return
+            end
+
+            local mobHum = mob:FindFirstChildOfClass("Humanoid")
+            local mobHrp = mob:FindFirstChild("HumanoidRootPart")
+            if not mobHum or not mobHrp or mobHum.Health <= 0 then return end
+
+            FarmStatus:Set("Status: Farming → " .. mob.Name)
+
+            repeat
+                task.wait()
+                local c2   = lp.Character
+                local hum2 = c2 and c2:FindFirstChildOfClass("Humanoid")
+                local hrp2 = c2 and c2:FindFirstChild("HumanoidRootPart")
+                if not hum2 or hum2.Health <= 0 or not hrp2 then break end
+
+                SizePart(mob)
+                pcall(BringMob, mob)
+                pcall(SkillApi.AimAt, mob)
+                if not MasteryStep(mob) then
+                    ClickM1(mob)
+                    pcall(UseFarmSkills)
+                end
+                BnnToTarget(mobHrp.CFrame * CFrame.new(0, 20, 0))
+
+                -- có Cake Prince xuất hiện giữa chừng thì thoát để đánh boss trước
+                if not PhongKata.ignoreBoss and FindCakePrince() then break end
+            until not farmRunning
+                or farmMode ~= "Farm Katakuri"
+                or not mob.Parent
+                or not mobHum
+                or mobHum.Health <= 0
+        end)
+
+        if not ok then
+            FarmStatus:Set("Status: Retrying... " .. tostring(err))
+            task.wait(0.5)
+        end
+    end
+
+    FarmStatus:Set("Status: Idle")
+end
+
 -- Nút Auto Quest nằm ngay trên Start Farm.
 -- Bật: farm bones sẽ bay tới NPC nhận HauntedQuest2 khi chưa có quest.
 -- Tắt: chỉ đánh quái, không nhận nhiệm vụ.
 FarmSection:CreateToggle({
-    Name = "Auto Quest (Bones)",
+    Name = "Auto Quest (Bones/Katakuri)",
     Default = false,
     Callback = function(enabled)
         autoQuestEnabled = enabled == true
@@ -3903,6 +4134,15 @@ FarmSection:CreateToggle({
             Content = autoQuestEnabled and "Auto Quest ON: sẽ nhận nhiệm vụ." or "Auto Quest OFF: chỉ đánh quái.",
             Duration = 2,
         })
+    end,
+})
+
+-- Chỉ có tác dụng với Farm Katakuri: bật thì bỏ qua Cake Prince, chỉ đánh mob Cake Land.
+FarmSection:CreateToggle({
+    Name = "Ignore Attack Katakuri",
+    Default = false,
+    Callback = function(enabled)
+        PhongKata.ignoreBoss = enabled == true
     end,
 })
 
@@ -3932,6 +4172,9 @@ StartFarm = FarmSection:CreateToggle({
             elseif mode == "Farm Bones" then
                 FarmStatus:Set("Status: Starting Bone Farm...")
                 farmThread = task.spawn(farmBonesLoop)
+            elseif mode == "Farm Katakuri" then
+                FarmStatus:Set("Status: Starting Katakuri Farm...")
+                farmThread = task.spawn(PhongKata.Loop)
             end
         else
             stopFarm()
@@ -4279,6 +4522,30 @@ do
                 end
                 task.spawn(MaterialLoop)
             end
+        end,
+    })
+end
+
+-- =====================================================
+-- TAB: V4 — section "Upgrade Race" đứng đầu tab: Auto Upgrade Race V2-V3 và bản Draco.
+-- Port từ Banana Cat (DevxBananaCat), page "Upgrade Race". Logic ở khối "RACE LOGIC" phía dưới (PhongRace).
+-- =====================================================
+PhongRace = PhongRace or {}
+do
+    local UpgradeSection = V4Tab:CreateSection("Upgrade Race")
+    PhongRace.status = UpgradeSection:CreateLabel({ Name = "Race: —" })
+    UpgradeSection:CreateToggle({
+        Name = "Auto Upgrade Race V2-V3",
+        Default = false,
+        Callback = function(on)
+            if PhongRace.Toggle then PhongRace.Toggle("v2v3", on == true) end
+        end,
+    })
+    UpgradeSection:CreateToggle({
+        Name = "Auto Upgrade Race V2-V3 Draco",
+        Default = false,
+        Callback = function(on)
+            if PhongRace.Toggle then PhongRace.Toggle("v2v3Draco", on == true) end
         end,
     })
 end
@@ -5721,6 +5988,50 @@ do
             if not okOuter then warn("[Kill Trial] " .. tostring(errOuter)) end
         end
     end)
+end
+
+-- =====================================================
+-- TAB: V4 — các section Race Draco, Race Cyborg, Race Ghoul (đứng sau Race V4 và Kill Trial).
+-- Port từ Banana Cat (DevxBananaCat), page "Upgrade Race". Logic ở khối "RACE LOGIC" (PhongRace).
+-- =====================================================
+do
+    local function Flag(key)
+        return function(on)
+            if PhongRace.Toggle then PhongRace.Toggle(key, on == true) end
+        end
+    end
+
+    local DracoSection = V4Tab:CreateSection("Race Draco")
+    PhongRace.dracoLabel = DracoSection:CreateLabel({ Name = "Acient One Draco Status" })
+    PhongRace.trialToggle = DracoSection:CreateToggle({ Name = "Auto Trial Draco", Default = false, Callback = Flag("trialDraco") })
+    DracoSection:CreateToggle({ Name = "Auto Buy Gear Draco", Default = false, Callback = Flag("buyGear") })
+    DracoSection:CreateToggle({ Name = "Auto Finish Train Draco Quest", Default = false, Callback = Flag("trainDraco") })
+
+    local CyborgSection = V4Tab:CreateSection("Race Cyborg")
+    PhongRace.fullyToggle = CyborgSection:CreateToggle({
+        Name = "Auto Get Fully Cyborg",
+        Default = false,
+        Callback = function(on)
+            PhongRace.fully = on == true
+            if on and not (PhongGU and PhongGU.on and PhongGU.on.getCyborg) then
+                Window:Notify({ Title = "PhongdzHub", Content = "Bật Auto Get Cyborg nữa nhé.", Duration = 4 })
+            end
+        end,
+    })
+    CyborgSection:CreateToggle({
+        Name = "Auto Get Cyborg Hop Collect Chest",
+        Default = false,
+        Callback = function(on) PhongRace.hopChest = on == true end,
+    })
+    PhongRace.cyborgToggle = CyborgSection:CreateToggle({ Name = "Auto Get Cyborg", Default = false, Callback = Flag("getCyborg") })
+
+    local GhoulSection = V4Tab:CreateSection("Race Ghoul")
+    GhoulSection:CreateToggle({
+        Name = "Hop Server Get Ghoul",
+        Default = false,
+        Callback = function(on) PhongRace.hopGhoul = on == true end,
+    })
+    PhongRace.ghoulToggle = GhoulSection:CreateToggle({ Name = "Auto Get Ghoul", Default = false, Callback = Flag("getGhoul") })
 end
 
 -- =====================================================
@@ -9537,6 +9848,208 @@ do
         end,
     })
     AddFlag(BossSection, "Hop Server Find Boss", "bossHop")
+end
+
+-- =====================================================
+-- TAB: KITSUNE EVENT — port từ Banana Cat (DevxBananaCat 12883-13060), đối chiếu Vxeze (21925-22135)
+--   Section "Kitsune Event": Teleport To Kitsune Island, Hop Server Kitsune Island, Auto Spawn Kitsune Island,
+--   Auto Summon Soul Ember, Auto Collect Soul Ember, Values Azure Ember (slider 0-25), Auto Trade Azure Ember.
+-- Tab đứng ngay trước tab ESP. Mỗi toggle chạy vòng riêng (PhongGU.Loop), banana gộp chung một vòng.
+-- Khác bản gốc:
+--   * Thuyền, noclip thuyền, tween thuyền dùng hàm của tab Sea Event (PhongSea); thuyền lấy từ "Select Boat" ở đó.
+--   * HopServer -> PhongGU.Hop (đổi server ngẫu nhiên, không có dịch vụ Key).
+--   * Auto Spawn chỉ chạy khi đảo chưa hiện; bật sau khi Status báo Full Moon.
+-- Chưa kiểm chứng trong game.
+-- =====================================================
+KitsuneTab = Window:CreateTab("Kitsune Event") -- biến global: hub sát giới hạn 200 biến local
+PhongKitsune = { azure = 10, hop = false }
+do
+    local K = PhongKitsune
+    local Lighting = game:GetService("Lighting")
+    local SEA3 = { 7449423635, 100117331123089 }
+
+    -- Trăng (CheckMoon của banana): Sea 2 dùng FantasySky, còn lại dùng Sky
+    local function Moon()
+        local skyName = table.find({ 4442272183, 79091703265657 }, game.PlaceId) and "FantasySky" or "Sky"
+        local sky = Lighting:FindFirstChild(skyName)
+        local id = sky and sky.MoonTextureId
+        if id == "http://www.roblox.com/asset/?id=9709149431" then return "Full Moon" end
+        if id == "http://www.roblox.com/asset/?id=9709149052" then return "Next Night" end
+        return "Bad Moon"
+    end
+
+    local function RaidTimerOn()
+        local ok, v = pcall(function() return lp.PlayerGui.Main.TopHUDList.RaidTimer.Visible end)
+        return ok and v == true
+    end
+    local function KitsuneLoc()
+        local origin = workspace:FindFirstChild("_WorldOrigin")
+        local locs = origin and origin:FindFirstChild("Locations")
+        return locs and locs:FindFirstChild("Kitsune Island")
+    end
+    local function NetRemote(name)
+        local modules = ReplicatedStorage:FindFirstChild("Modules")
+        local net = modules and modules:FindFirstChild("Net")
+        return net and net:FindFirstChild(name)
+    end
+    -- DetectIslandKitsune: đảo đã hiện và Shrine còn bấm được
+    local function IslandReady()
+        local map = workspace:FindFirstChild("Map")
+        local isl = map and map:FindFirstChild("KitsuneIsland")
+        if not isl then return false end
+        local ok, en = pcall(function() return isl.ShrineDialogPart.ProximityPrompt.Enabled end)
+        return ok and en == true
+    end
+
+    function K.Teleport()
+        local loc = KitsuneLoc()
+        if loc then BnnToTarget(loc.CFrame) end
+    end
+
+    -- AutoSpawnKitsune: đi thuyền tới điểm gần Kitsune; đúng lúc trăng tròn thì ngồi chờ đảo hiện
+    function K.Spawn()
+        if IslandReady() then return end
+        local GU, SeaApi = PhongGU, PhongSea
+        local clock = Lighting.ClockTime
+        if K.hop then
+            local m = Moon()
+            local good = (m == "Full Moon" and math.floor(18 - clock) <= 5 and math.floor(18 - clock) >= 0)
+                or m == "Next Night"
+                or (m == "Full Moon" and clock <= 5 and math.floor(5 - clock) >= 11)
+            if not good then
+                GU.Hop()
+                return
+            end
+        end
+
+        local boat = SeaApi.CheckBoat()
+        if not boat then
+            local dock = table.find(SEA3, game.PlaceId)
+                and CFrame.new(-16204.0810546875, 9.0863618850708, 479.2259521484375)
+                or CFrame.new(-13.488054275512695, 10.311711311340332, 2927.692)
+            if GU.Dist(dock.Position) > 8 then
+                BnnToTarget(dock)
+            else
+                local choice = SeaApi.SE and SeaApi.SE.boat
+                if not choice then
+                    GU.A_NotifyOnce("kitsuneBoat", "Chọn thuyền ở Sea Event > Select Boat trước đã.", 8)
+                    return
+                end
+                pcall(function()
+                    CommF:InvokeServer("BuyBoat",
+                        (choice == "Brigade" or choice == "GrandBrigade") and ("Pirate" .. choice) or choice)
+                end)
+                task.wait(3)
+            end
+            return
+        end
+
+        task.spawn(SeaApi.SetBoatNoclip, boat, true)
+        local seat = boat.VehicleSeat
+        local hum = GU.Hum()
+        local target = CFrame.new(-32975.9921875, boat.WorldPivot.Y, 25963.7109375) * CFrame.new(0, 0, 1000)
+        if Moon() == "Full Moon" and math.floor(18 - clock) <= 0 then
+            if (seat.Position - target.Position).Magnitude > 200 then
+                if not (hum and hum.Sit) then
+                    BnnToTarget(seat.CFrame)
+                else
+                    SeaApi.ManageTween(seat, target, 350, "TweenBoat")
+                end
+            elseif not (hum and hum.Sit) then
+                BnnToTarget(seat.CFrame)
+            end
+        else
+            if (seat.Position - target.Position).Magnitude > 200 then
+                SeaApi.ManageTween(seat, target, 350, "TweenBoat")
+            end
+            BnnToTarget(target * CFrame.new(0, 2000, 0))
+        end
+    end
+
+    -- CollectSoulEmber: có Ember thì bay tới, gần thì dịch chuyển; chưa thấy thì về đảo Kitsune
+    function K.Collect()
+        if not RaidTimerOn() then return end
+        local ember
+        for _, o in ipairs(workspace:GetChildren()) do
+            if o.Name == "EmberTemplate" and o:FindFirstChild("Part") then ember = o break end
+        end
+        if ember then
+            if lp:DistanceFromCharacter(ember.Part.Position) > 100 then
+                BnnToTarget(ember.Part.CFrame)
+            else
+                local hrp = PhongGU.Hrp()
+                if hrp then hrp.CFrame = ember.Part.CFrame end
+            end
+        else
+            K.Teleport()
+        end
+    end
+
+    -- AutoSummonAzureEmber: chưa có sự kiện thì tới Shrine rồi chạm tượng
+    function K.Summon()
+        if RaidTimerOn() or not IslandReady() then return end
+        local shrine = workspace.Map.KitsuneIsland.ShrineInactive
+        if lp:DistanceFromCharacter(shrine.WorldPivot.Position) >= 10 then
+            BnnToTarget(shrine.WorldPivot)
+        else
+            local remote = NetRemote("RE/TouchKitsuneStatue")
+            if remote then remote:FireServer() end
+            task.wait(5)
+        end
+    end
+
+    -- TradeAzureEmber: đủ Azure Ember và đang trong sự kiện thì cầu nguyện
+    function K.Trade()
+        if PhongGU.CountItem("Azure Ember", tonumber(K.azure) or 10) and RaidTimerOn() then
+            local remote = NetRemote("RF/KitsuneStatuePray")
+            if remote then pcall(function() remote:InvokeServer() end) end
+            task.wait(5)
+        end
+    end
+
+    K.defs = {
+        kitsuneTp      = { interval = 0.1, fn = function() K.Teleport() end },
+        kitsuneSpawn   = { interval = 0.1, fn = function() K.Spawn() end },
+        kitsuneCollect = { interval = 0.1, fn = function() K.Collect() end },
+        kitsuneSummon  = { interval = 0.1, fn = function() K.Summon() end },
+        kitsuneTrade   = { interval = 0.1, fn = function() K.Trade() end },
+    }
+    local function Flag(key)
+        return function(on)
+            local d = K.defs[key]
+            if d and PhongGU then PhongGU.Loop(key, on == true, d.interval, d.fn) end
+        end
+    end
+
+    -- ---------- UI ----------
+    local KitsuneSection = KitsuneTab:CreateSection("Kitsune Event")
+    KitsuneSection:CreateToggle({ Name = "Teleport To Kitsune Island", Default = false, Callback = Flag("kitsuneTp") })
+    KitsuneSection:CreateToggle({
+        Name = "Hop Server Kitsune Island",
+        Default = false,
+        Callback = function(on) K.hop = on == true end,
+    })
+    local spawnFlag = Flag("kitsuneSpawn")
+    KitsuneSection:CreateToggle({
+        Name = "Auto Spawn Kitsune Island",
+        Default = false,
+        Callback = function(on)
+            if on then
+                Window:Notify({ Title = "PhongdzHub", Content = "Bật sau khi Status hiện Full Moon.", Duration = 5 })
+            end
+            spawnFlag(on)
+        end,
+    })
+    KitsuneSection:CreateToggle({ Name = "Auto Summon Soul Ember", Default = false, Callback = Flag("kitsuneSummon") })
+    KitsuneSection:CreateToggle({ Name = "Auto Collect Soul Ember", Default = false, Callback = Flag("kitsuneCollect") })
+    KitsuneSection:CreateSlider({
+        Name = "Values Azure Ember",
+        Min = 0,
+        Max = 25,
+        Default = 10,
+        Callback = function(v) K.azure = math.floor(tonumber(v) or 10) end,
+    })
+    KitsuneSection:CreateToggle({ Name = "Auto Trade Azure Ember", Default = false, Callback = Flag("kitsuneTrade") })
 end
 
 -- =====================================================
@@ -14261,6 +14774,746 @@ function GU.UpgradeGunStep() GU.D_AutoUpgrade("Gun") end
     AddToggle(UpgradeWeaponSection, "Auto Upgrade Sword Inventory", nil, Run("upgradeSword", 0.1, GU.UpgradeSwordStep))
     AddToggle(UpgradeWeaponSection, "Auto Upgrade Gun Inventory", nil, Run("upgradeGun", 0.1, GU.UpgradeGunStep))
 
+end
+
+-- =====================================================
+-- RACE LOGIC — Upgrade Race V2-V3, Race Draco, Race Cyborg, Race Ghoul
+-- Port từ Banana Cat (DevxBananaCat): UpgradeRaceV2AndV3 (15804), AutoUpgradeRaceDraco (14541), Auto Trial Draco (14776),
+--   CheckAcientOneDracoStatus (3834), BuyGearDracoV4, Auto Finish Train Draco Quest (15582), GetCyborg (16097), GetRaceGhoul (16268).
+-- UI nằm ở tab V4 (section "Upgrade Race" ở đầu tab, các section Race Draco / Race Cyborg / Race Ghoul sau Kill Trial).
+-- Khối này chỉ chứa logic. Các toggle gọi PhongRace.Toggle(key, bật/tắt), vòng lặp chạy bằng PhongGU.Loop.
+-- Khác bản gốc:
+--   * Hàm phụ lấy từ bộ GU của tab Get and Upgrade Items (FindBoss, NearestMob, SpawnFor, Kill, Hop, chest...).
+--   * SpecialHop / HopServer -> PhongGU.Hop (đổi server ngẫu nhiên, không có dịch vụ Key).
+--   * AutoAllSkill -> UseFarmSkills của hub. Bay -> BnnToTarget.
+--   * Quest Bartilo (nhánh cuối của V1 trong banana) chưa port: thiếu thì báo trên màn hình.
+--   * Fully Trial Draco / Ignore Craft Volcanic Magnet Draco chưa port (để cùng đợt với Fully Volcano).
+--   * Tắt toggle thì vòng chạy dừng ở nhịp kế tiếp.
+-- =====================================================
+PhongRace = PhongRace or {}
+do
+    local R  = PhongRace
+    local GU = PhongGU
+    local SEA2 = { 4442272183, 79091703265657 }
+
+    local function InSea(ids) return table.find(ids, game.PlaceId) ~= nil end
+    local function On(key) return function() return GU.on[key] == true and not Window.Destroyed end end
+    local function Say(key, text) pcall(GU.A_NotifyOnce, key, text, 8) end
+    local function Status(text) if R.status then pcall(function() R.status:Set(text) end) end end
+    local function Alive() return GU.Alive(lp.Character) end
+
+    R.visited, R.humanKilled, R.skyKilled, R.ghoulKilled = {}, {}, {}, {}
+    R.roughOffset, R.chestCount = 0, 0
+    R.cy = { checked = false, chip = false }
+
+    -- DetectMob / DetectPartSpawnMob: có mob thì đánh, không có thì bay tới điểm spawn (Y+60) rồi chờ
+    function R.Hunt(names, still)
+        local mob = GU.NearestMob(names)
+        if mob then GU.Kill(mob, still, true) return true end
+        local best, bestName, bestDist = nil, nil, math.huge
+        for _, n in ipairs(names) do
+            if not R.visited[n] then
+                local p = GU.SpawnFor(n)
+                if p then
+                    local d = GU.Dist(p.Position)
+                    if d < bestDist then best, bestName, bestDist = p, n, d end
+                end
+            end
+        end
+        if not best then
+            R.visited = {}
+            task.wait(0.25)
+            return false
+        end
+        repeat
+            task.wait(0.05)
+            BnnToTarget(best.CFrame * CFrame.new(0, 60, 0))
+        until not best.Parent or GU.Dist(best.Position) <= 100 or GU.NearestMob(names) or not still()
+        R.visited[bestName] = true
+        task.wait(0.25)
+        return false
+    end
+
+    -- Nhặt chest gần nhất (mẫu của Auto Yoru / Auto Mink V2). Đứng sát 5 giây không ăn được thì đánh dấu Ignored.
+    function R.CollectChest(still)
+        local chest = GU.A_GetNearestChest()
+        if chest then
+            R.chestCount = R.chestCount + 1
+            local nearSince
+            repeat
+                task.wait()
+                if not Alive() then break end
+                if GU.Dist(chest.Position) <= 5 then
+                    if not nearSince then
+                        nearSince = tick()
+                    elseif tick() - nearSince >= 5 then
+                        GU.A_MarkIgnored(chest)
+                        task.wait(0.5)
+                    end
+                    GU.PressKey(Enum.KeyCode.Space, 0)
+                    CancelFlightOnly()
+                end
+                BnnToTarget(chest.CFrame, true)
+            until not chest.Parent or not still() or chest:GetAttribute("IsDisabled")
+                or chest:FindFirstChild("Ignored") or not chest:FindFirstChild("TouchInterest")
+        else
+            local m = GU.A_PathFindChest()
+            if m then
+                BnnToTarget(m.Part.CFrame)
+                if GU.Dist(m.Part.Position) <= 100 or GU.A_GetNearestChest() then GU.A_MarkIgnored(m) end
+            else
+                GU.A_ClearPiratesIgnored()
+            end
+        end
+    end
+
+    -- ---------- CheckRace: " V1" / " V2" / " V3" / " V4" ----------
+    function R.CheckRace()
+        if lp.Character and lp.Character:FindFirstChild("RaceTransformed") then return " V4" end
+        local w = CommF:InvokeServer("Wenlocktoad", "1")
+        local a = CommF:InvokeServer("Alchemist", "1")
+        if w == -2 then return " V3" end
+        if a == -2 then return " V2" end
+        return " V1"
+    end
+
+    -- ---------- PvP (Skypiea V2 / Ghoul V2) ----------
+    local function PickPlayer(skip, needRace)
+        for _, p in ipairs(game:GetService("Players"):GetPlayers()) do
+            local ch = p.Character
+            local hum = ch and ch:FindFirstChild("Humanoid")
+            if p ~= lp and workspace.Characters:FindFirstChild(p.Name) and not table.find(skip, p.Name)
+                and hum and hum.Health > 0 and ch:FindFirstChild("HumanoidRootPart") then
+                local okRace, race = pcall(function() return p.Data.Race.Value end)
+                if not needRace or (okRace and race == needRace) then return p end
+            end
+        end
+        return nil
+    end
+    local function InSafeZone(ch)
+        local zones = workspace._WorldOrigin:FindFirstChild("SafeZones")
+        if not zones then return false end
+        for _, z in ipairs(zones:GetChildren()) do
+            if z:IsA("Part") and (z.Position - ch.HumanoidRootPart.Position).Magnitude <= 400
+                and ch.Humanoid.Health / ch.Humanoid.MaxHealth >= 0.9 then
+                return true
+            end
+        end
+        return false
+    end
+    -- CheckPlayercantAttack: thông báo "không đánh được" của game, mỗi thông báo chỉ tính một lần cho mỗi người
+    local function CantAttack(ch)
+        local gui = lp.PlayerGui:FindFirstChild("Notifications")
+        if not gui then return false end
+        for _, d in ipairs(gui:GetDescendants()) do
+            if d:IsA("TextLabel") and string.find(d.Text, "attack") and not d:FindFirstChild(ch.Name) then
+                local tag = Instance.new("TextBox")
+                tag.Name = ch.Name
+                tag.Parent = d.Parent
+                d:Destroy()
+                return true
+            end
+        end
+        return false
+    end
+    local function PvP(target, still)
+        local started = tick()
+        local ch = target.Character
+        repeat
+            task.wait()
+            if not Alive() or not ch or not ch.Parent or not ch:FindFirstChild("HumanoidRootPart") then break end
+            pcall(function()
+                if lp.PlayerGui.Main.BottomHUDList.PvpDisabled.Visible then CommF:InvokeServer("EnablePvp") end
+            end)
+            local hrp = ch.HumanoidRootPart
+            pcall(function() getgenv().AimPos = CFrame.new(hrp.Position, hrp.Position + hrp.Velocity / 1.2) end)
+            if GU.Dist(hrp.Position) < 50 then
+                GU.Hrp().CFrame = hrp.CFrame * CFrame.new(0, 0, 3)
+                pcall(UseFarmSkills)
+            else
+                BnnToTarget(hrp.CFrame * CFrame.new(0, 0, 3))
+            end
+        until tick() - started >= 70 or ch.Humanoid.Health <= 0 or InSafeZone(ch) or CantAttack(ch) or not still()
+    end
+
+    -- ---------- Fishman V2: săn SeaBeast (cần thuyền) ----------
+    local function DetectSeaBeast()
+        local folder = workspace:FindFirstChild("SeaBeasts")
+        if not folder then return nil end
+        for _, v in ipairs(folder:GetChildren()) do
+            if v.Name == "SeaBeast1" then
+                local ok, text = pcall(function() return v.HealthBBG.Frame.TextLabel.Text end)
+                local maxHp = ok and tonumber((tostring(text):match("/([%d,]+)") or ""):gsub(",", ""))
+                if maxHp and maxHp >= 90000 then return v end
+            end
+        end
+        return nil
+    end
+    local function FishV2(still)
+        local beast, boat = DetectSeaBeast(), PhongSea.CheckBoat()
+        if not beast then
+            if not boat then
+                local dock = CFrame.new(-11.94833755493164, 10.293913841247559, 2957.010498046875)
+                if GU.Dist(dock.Position) > 8 then
+                    BnnToTarget(dock)
+                else
+                    CommF:InvokeServer("BuyBoat", "PirateBrigade")
+                end
+            else
+                local spot = CFrame.new(753.0653686523438, boat.WorldPivot.Y, 6994.5146484375)
+                if (boat.VehicleSeat.Position - spot.Position).Magnitude > 50 then
+                    boat.VehicleSeat.CFrame = spot
+                elseif not GU.Hum().Sit then
+                    BnnToTarget(boat.VehicleSeat.CFrame)
+                end
+            end
+            return
+        end
+        repeat
+            task.wait()
+            if not beast.Parent then break end
+            PhongSea.TeleportSeaEvents(beast)
+            local hrp = beast:FindFirstChild("HumanoidRootPart")
+            if hrp then
+                pcall(function() getgenv().AimPos = CFrame.new(hrp.Position.X, 40, hrp.Position.Z) end)
+                if GU.Dist(hrp.Position) < 400 then pcall(UseFarmSkills) end
+            end
+            local hp = beast:FindFirstChild("Health")
+        until not beast.Parent or (hp and hp.Value <= 0) or not still()
+    end
+
+    -- Cyborg V2: cầm một trái ác quỷ trong người
+    local function HoldingFruit()
+        for _, h in ipairs({ lp.Character, lp.Backpack }) do
+            if h then
+                for _, t in ipairs(h:GetChildren()) do
+                    if t:IsA("Tool") and string.find(t.Name, "Fruit") then return true end
+                end
+            end
+        end
+        return false
+    end
+    local function LoadAnyFruit()
+        local ok, inv = pcall(function() return CommF:InvokeServer("getInventory") end)
+        if not ok or type(inv) ~= "table" then return end
+        for _, it in pairs(inv) do
+            if it.Type == "Blox Fruit" then
+                pcall(function() CommF:InvokeServer("LoadFruit", it.Name) end)
+                return
+            end
+        end
+    end
+
+    -- ======================= Auto Upgrade Race V2-V3 =======================
+    function R.UpgradeV2V3()
+        local still = On("v2v3")
+        local ver = R.CheckRace()
+        Status("Race: " .. tostring(lp.Data.Race.Value) .. ver)
+        if ver == " V3" then
+            Say("v3done", "Đã V3")
+            task.wait(5)
+            return
+        end
+        if not InSea(SEA2) then
+            CommF:InvokeServer("TravelDressrosa")
+            return
+        end
+
+        if ver == " V1" then
+            if lp.Data.Beli.Value < 500000 then
+                Say("beli500", "Cần >= 500k Beli")
+                task.wait(5)
+                return
+            end
+            local alch = CommF:InvokeServer("Alchemist", "1")
+            if alch == 0 then
+                CommF:InvokeServer("Alchemist", "2")
+            elseif alch == 1 then
+                if not GU.A_HasTool("Flower 1") then
+                    BnnToTarget(workspace.Flower1.CFrame)
+                elseif not GU.A_HasTool("Flower 2") then
+                    BnnToTarget(workspace.Flower2.CFrame)
+                elseif not GU.A_HasTool("Flower 3") then
+                    R.Hunt({ "Swan Pirate" }, still)
+                end
+            elseif alch == 2 then
+                local spot = CFrame.new(-2777.6001, 72.9661407, -3571.42285)
+                if GU.Dist(spot.Position) < 8 then
+                    BnnToTarget(spot)
+                else
+                    CommF:InvokeServer("Alchemist", "3")
+                end
+            else
+                Say("bartilo", "V1 cần xong quest Bartilo trước (hub chưa tự làm bước này)")
+                task.wait(5)
+            end
+            return
+        end
+
+        -- V2 / V3: nói chuyện với Wenlocktoad, rồi làm nhiệm vụ riêng của tộc
+        local w = CommF:InvokeServer("Wenlocktoad", "1")
+        if w == 0 then
+            CommF:InvokeServer("Wenlocktoad", "2")
+            return
+        elseif w == 2 then
+            CommF:InvokeServer("Wenlocktoad", "3")
+            return
+        elseif w == -1 then
+            Say("beli2m", "Cần >= 2m Beli")
+            task.wait(5)
+            return
+        end
+
+        local key = tostring(lp.Data.Race.Value) .. ver
+        if key == "Human V2" then
+            local boss
+            for _, n in ipairs({ "Jeremy", "Orbitus", "Diamond" }) do
+                if not table.find(R.humanKilled, n) then
+                    boss = GU.FindBoss(n)
+                    if boss then break end
+                end
+            end
+            if boss then
+                local name = boss.Name
+                GU.Kill(boss, still, false)
+                if not table.find(R.humanKilled, name) then table.insert(R.humanKilled, name) end
+            else
+                Say("humanboss", "Đang chờ boss Human spawn")
+                task.wait(5)
+            end
+        elseif key == "Mink V2" then
+            R.CollectChest(still)
+        elseif key == "Cyborg V2" then
+            if not HoldingFruit() then LoadAnyFruit() end
+        elseif key == "Fishman V2" then
+            FishV2(still)
+        elseif key == "Skypiea V2" then
+            local p = PickPlayer(R.skyKilled, "Skypiea")
+            if p then
+                table.insert(R.skyKilled, p.Name)
+                PvP(p, still)
+            else
+                GU.Hop()
+                task.wait(5)
+            end
+        elseif key == "Ghoul V2" then
+            local p = PickPlayer(R.ghoulKilled, nil)
+            if p then
+                table.insert(R.ghoulKilled, p.Name)
+                PvP(p, still)
+            else
+                GU.Hop()
+                task.wait(5)
+            end
+        end
+    end
+
+    -- ======================= Draco: nâng V2-V3 =======================
+    local DRACO_BUSY = { V2InProgress = true, V3InProgress = true, V2TurnInReady = true, V3TurnInReady = true }
+    local function DragonRemote(cmd)
+        local modules = ReplicatedStorage:FindFirstChild("Modules")
+        local net = modules and modules:FindFirstChild("Net")
+        local rf = net and net:FindFirstChild("RF/InteractDragonQuest")
+        if not rf then return nil end
+        local ok, res = pcall(function() return rf:InvokeServer(cmd) end)
+        return ok and res or nil
+    end
+    local function DragonComplete()
+        DragonRemote({ NPC = "Dragon Wizard", Command = "Ascension", Action = "Complete" })
+        R.dracoQuest = nil
+    end
+
+    function R.UpgradeDraco()
+        local still = On("v2v3Draco")
+        if lp.Data.Race.Value ~= "Draco" then
+            Say("dracoRace", "Đổi sang tộc Draco đã")
+            task.wait(5)
+            return
+        end
+        if GU.A_HasTool("Primordial Reign") then
+            Say("dracoDone", "Draco đã xong V3")
+            task.wait(5)
+            return
+        end
+        local wizard = GU.FindNpc("Dragon Wizard")
+        if not wizard then
+            Status("Draco: chưa thấy Dragon Wizard")
+            task.wait(1)
+            return
+        end
+        local function nearWizard()
+            if GU.Dist(wizard.HumanoidRootPart.Position) > 8 then
+                BnnToTarget(wizard.HumanoidRootPart.CFrame * CFrame.new(0, 4, 4))
+                return false
+            end
+            return true
+        end
+
+        local q = R.dracoQuest
+        local state = type(q) == "table" and q.AvailableVQuest or nil
+        Status("Draco quest: " .. tostring(state))
+        if not state or not DRACO_BUSY[state] then
+            if nearWizard() then
+                R.dracoQuest = DragonRemote({ NPC = "Dragon Wizard", Command = "Speak" })
+                task.wait(1)
+                local q2 = R.dracoQuest
+                local s2 = type(q2) == "table" and q2.AvailableVQuest or nil
+                if s2 == "V2" or s2 == "V3" then
+                    DragonRemote({ NPC = "Dragon Wizard", Command = "Ascension", Action = "Begin" })
+                    R.dracoQuest = DragonRemote({ NPC = "Dragon Wizard", Command = "Speak" })
+                end
+            end
+        elseif state == "V2TurnInReady" or state == "V3TurnInReady" then
+            DragonComplete()
+        elseif state == "V2InProgress" then
+            if not GU.CountItem("Fire Flower", 5) then
+                local flower
+                local folder = workspace:FindFirstChild("FireFlowers")
+                if folder then
+                    for _, m in ipairs(folder:GetChildren()) do
+                        if m:IsA("Model") then flower = m break end
+                    end
+                end
+                if flower and flower.PrimaryPart then
+                    BnnToTarget(flower.PrimaryPart.CFrame)
+                    if GU.Dist(flower.PrimaryPart.Position) < 8 then
+                        local prompt = flower:FindFirstChildWhichIsA("ProximityPrompt", true)
+                        if prompt then pcall(fireproximityprompt, prompt, 1) end
+                    end
+                else
+                    R.Hunt({ "Forest Pirate" }, still)
+                end
+            elseif nearWizard() then
+                DragonComplete()
+            end
+        elseif state == "V3InProgress" then
+            if not R.killedShark then
+                local shark, boat = GU.FindBoss("Terrorshark"), PhongSea.CheckBoat()
+                if not shark then
+                    if not boat then
+                        local dock = CFrame.new(-16204.0810546875, 9.0863618850708, 479.2259521484375)
+                        if GU.Dist(dock.Position) > 8 then
+                            BnnToTarget(dock)
+                        else
+                            CommF:InvokeServer("BuyBoat", "PirateBrigade")
+                        end
+                    else
+                        local rough = PhongSea.DetectRoughSea()
+                        if rough then
+                            task.wait(1)
+                            R.roughOffset = (R.roughOffset == 0) and 7000 or 0
+                            GU.A_MarkIgnored(rough)
+                            task.wait(0.5)
+                        end
+                        local target = CFrame.new(-32975.9921875, boat.WorldPivot.Y, 25963.7109375 + R.roughOffset)
+                        if not GU.Hum().Sit then
+                            BnnToTarget(boat.VehicleSeat.CFrame)
+                        else
+                            PhongSea.ManageTween(boat.VehicleSeat, target, 350, "TweenBoat")
+                        end
+                    end
+                else
+                    repeat
+                        task.wait()
+                        if not shark.Parent then break end
+                        PhongSea.TeleportSeaEvents(shark)
+                        local hrp = shark:FindFirstChild("HumanoidRootPart")
+                        if hrp then pcall(function() getgenv().AimPos = CFrame.new(hrp.Position.X, 40, hrp.Position.Z) end) end
+                        EquipSelectedWeapon()
+                        ClickM1(shark, true)
+                    until not GU.Alive(shark) or not still()
+                    R.killedShark = true
+                end
+            elseif nearWizard() then
+                DragonComplete()
+                R.killedShark = false
+            end
+        end
+    end
+
+    -- ======================= Draco: Ancient One =======================
+    -- CheckAcientOneDracoStatus (banana 3834)
+    function R.DracoStatus()
+        if not (lp.Character and lp.Character:FindFirstChild("RaceTransformed")) then
+            if table.find({ 7449423635, 100117331123089 }, game.PlaceId) then
+                local ok, v = pcall(function() return workspace.HydraIslandClient.RemoteFunction:InvokeServer("Interacted") end)
+                if ok and (v == 1 or v == 2 or v == 3 or v == 4) then return "Ready For Trial" end
+            end
+            return "You have yet to achieve greatness"
+        end
+        local k, r, m = CommF:InvokeServer("UpgradeRace", "Check", 2)
+        if k == 1 or k == 3 then return "Required Train More" end
+        if k == 2 or k == 4 or k == 7 then return "Can Buy Gear With " .. tostring(m) .. " Fragments" end
+        if k == 5 then return "You Are Done Your Race." end
+        if k == 6 then return "Upgrades completed: " .. tostring((r or 2) - 2) .. "/3, Need Trains More" end
+        if k == 8 then return "Remaining " .. tostring(10 - (r or 0)) .. " training sessions." end
+        if k == 0 then return "Ready For Trial" end
+        return "You have yet to achieve greatness"
+    end
+    function R.BuyGear()
+        if string.find(R.DracoStatus(), "Can Buy Gear", 1, true) then
+            CommF:InvokeServer("UpgradeRace", "Buy", 2)
+        end
+    end
+
+    -- Relic của Trial of Flames (CheckModelTrialDraco / GetRelicChuaDat / GetRelicChuanbiDat)
+    local function RelicActive(model)
+        for _, d in ipairs(model:GetDescendants()) do
+            if d:IsA("ParticleEmitter") and d.Enabled then return true end
+        end
+        return false
+    end
+    local function TrialModels()
+        local out = {}
+        local map = workspace:FindFirstChild("Map")
+        local folder = map and map:FindFirstChild("DracoTrial")
+        if folder then
+            for _, n in ipairs({ "Relic1", "Relic2", "Relic3", "EndRelic1", "EndRelic2", "EndRelic3", "Door1", "Door2",
+                "Door3", "Brazier1", "Brazier2", "Brazier3", "Center", "EndPlatform", "TeleportOut" }) do
+                out[n] = folder:FindFirstChild(n, true)
+            end
+        end
+        local origin = workspace:FindFirstChild("_WorldOrigin")
+        if origin then
+            for _, m in ipairs(origin:GetChildren()) do
+                if m:IsA("Model") and m.Name == "Relic" then
+                    local mesh = m:FindFirstChildWhichIsA("MeshPart")
+                    if mesh then
+                        if mesh.Color == Color3.fromRGB(132, 203, 0) then out.RelicModel1 = m end
+                        if mesh.Color == Color3.fromRGB(232, 106, 110) then out.RelicModel2 = m end
+                        if mesh.Color == Color3.fromRGB(191, 153, 0) then out.RelicModel3 = m end
+                    end
+                end
+            end
+        end
+        return out
+    end
+    local function FindRelic(models, needReady)
+        for k, v in pairs(models) do
+            if type(k) == "string" and string.find(k, "RelicModel") and RelicActive(v)
+                and (not needReady or (v.PrimaryPart and v.PrimaryPart:FindFirstChild("AlignPosition"))) then
+                return v, k
+            end
+        end
+        return nil
+    end
+    local function PressPrompt(model)
+        if GU.Dist(model.WorldPivot.Position) > 8 then
+            BnnToTarget(model.WorldPivot)
+        else
+            task.wait(2)
+            local prompt = model:FindFirstChildWhichIsA("ProximityPrompt", true)
+            if prompt then pcall(fireproximityprompt, prompt) end
+            task.wait(2)
+        end
+    end
+
+    -- Auto Trial Draco (banana 14776): đi tới Prehistoric Island, vào Trial of Flames, bấm relic; xong tự tắt
+    function R.TrialDraco()
+        local locs = workspace._WorldOrigin:FindFirstChild("Locations")
+        local loc = locs and locs:FindFirstChild("Trial of Flames")
+        if loc and lp:DistanceFromCharacter(loc.Position) <= 3000 then
+            local door = workspace.Map.DracoTrial.TrialDoor.DoorTouch
+            if door:FindFirstChild("TouchInterest") then
+                R.doneTrial = true
+                BnnToTarget(door.CFrame)
+                task.wait(2)
+                return
+            end
+            if lp.PlayerGui.Main.TopHUDList.RaidTimer.Visible then
+                local models = TrialModels()
+                local ready, readyKey = FindRelic(models, true)
+                local lit, litKey = FindRelic(models, false)
+                if ready then
+                    local finish = models["EndRelic" .. readyKey:split("RelicModel")[2]]
+                    if finish then PressPrompt(finish) end
+                elseif lit then
+                    local relic = models["Relic" .. litKey:split("RelicModel")[2]]
+                    if relic then PressPrompt(relic) end
+                end
+            else
+                ReplicatedStorage.Remotes.DracoTrial:InvokeServer()
+                task.wait(3)
+            end
+        else
+            if R.doneTrial then
+                Say("trialDone", "Trial Draco xong")
+                R.doneTrial = false
+                if R.trialToggle then pcall(function() R.trialToggle:Set(false) end) end
+                return
+            end
+            local map = workspace:FindFirstChild("Map")
+            local island = map and map:FindFirstChild("PrehistoricIsland")
+            if island then
+                local tp = island:FindFirstChild("TrialTeleport")
+                if tp then
+                    BnnToTarget(tp.CFrame)
+                else
+                    local npc = GU.FindNpc("Fossil Expert")
+                    if npc then BnnToTarget(npc.HumanoidRootPart.CFrame) end
+                end
+            else
+                Say("noPrehistoric", "Chưa có Prehistoric Island")
+                task.wait(5)
+            end
+        end
+    end
+
+    -- Auto Finish Train Draco Quest: mua gear khi đủ điều kiện, không thì cày mob xương (e của banana)
+    function R.TrainDraco()
+        if string.find(R.DracoStatus(), "Can Buy Gear", 1, true) then
+            R.BuyGear()
+        else
+            R.Hunt(BONE_MOBS, On("trainDraco"))
+        end
+    end
+
+    -- ======================= Cyborg =======================
+    local function NotifyHas(text)
+        local gui = lp.PlayerGui:FindFirstChild("Notifications")
+        if not gui then return false end
+        for _, n in ipairs(gui:GetChildren()) do
+            if n.Name == "NotificationTemplate" then
+                local ok, t = pcall(function() return n.TranslateMe.Text end)
+                if ok and t == text then return true end
+            end
+        end
+        return false
+    end
+    local function SummonClick()
+        local ok, cd = pcall(function() return workspace.Map.CircleIsland.RaidSummon.Button.Main.ClickDetector end)
+        if ok and cd then pcall(fireclickdetector, cd) end
+    end
+
+    function R.GetCyborg()
+        local still = On("getCyborg")
+        local cy = R.cy
+        if CommF:InvokeServer("CyborgTrainer", "Check") == 2 then
+            Say("cyDone", "Đã có Cyborg, tự tắt")
+            if R.cyborgToggle then pcall(function() R.cyborgToggle:Set(false) end) end
+            return
+        end
+        if not InSea(SEA2) then
+            CommF:InvokeServer("TravelDressrosa")
+            return
+        end
+        if CommF:InvokeServer("CyborgTrainer", "Check") then
+            CommF:InvokeServer("CyborgTrainer", "Buy")
+            return
+        end
+        if not cy.checked and not GU.A_HasTool("Core Brain") then
+            repeat
+                task.wait(1)
+                SummonClick()
+            until NotifyHas("{color1_Green}Please supply a {item1} to continue.{color1_/}")
+                or NotifyHas("{color1_Red}Microchip not found.{color1_/}") or not still()
+            if NotifyHas("{color1_Red}Microchip not found.{color1_/}") then
+                cy.chip = false
+            elseif NotifyHas("{color1_Green}Please supply a {item1} to continue.{color1_/}") then
+                cy.chip = true
+            end
+            cy.checked = true
+        end
+        if R.fully and not GU.FindBoss("Order") and not cy.chip then
+            if not GU.A_HasTool("Fist of Darkness") then
+                if R.chestCount >= 20 and R.hopChest then
+                    task.wait(5)
+                    GU.Hop()
+                    return
+                end
+                R.CollectChest(still)
+            else
+                task.wait(1)
+                repeat
+                    task.wait()
+                    SummonClick()
+                until not GU.A_HasTool("Fist of Darkness") or not still()
+                task.wait(0.5)
+                if R.fullyToggle then pcall(function() R.fullyToggle:Set(false) end) end
+                cy.chip = true
+            end
+            return
+        end
+        if cy.chip then
+            if GU.A_HasTool("Core Brain") then
+                SummonClick()
+                return
+            end
+            local order = GU.FindBoss("Order")
+            if order then
+                GU.Kill(order, still, false)
+            elseif not GU.A_HasTool("Microchip") and lp.Data.Fragments.Value >= 1000 then
+                CommF:InvokeServer("BlackbeardReward", "Microchip", "2")
+                task.wait(2)
+            elseif GU.A_HasTool("Microchip") then
+                SummonClick()
+            end
+        end
+    end
+
+    -- ======================= Ghoul =======================
+    local GHOUL_DESK = CFrame.new(918.615234, 122.202454, 33454.3789, -0.999998808, 0, 0.00172644004, 0, 1, 0, -0.00172644004, 0, -0.999998808)
+    function R.GetGhoul()
+        local still = On("getGhoul")
+        if not InSea(SEA2) then
+            CommF:InvokeServer("TravelDressrosa")
+            return
+        end
+        if lp.Data.Race.Value == "Ghoul" or CommF:InvokeServer("Ectoplasm", "BuyCheck", 4, true) == 2
+            or CommF:InvokeServer("Ectoplasm", "Change", 4, true) == 1 then
+            Say("ghoulDone", "Đã có Ghoul, tự tắt")
+            if R.ghoulToggle then pcall(function() R.ghoulToggle:Set(false) end) end
+            return
+        end
+        if not GU.CountItem("Ectoplasm", 100) then
+            R.Hunt({ "Ship Deckhand", "Ship Steward", "Ship Officer", "Ship Engineer" }, still)
+            return
+        end
+        if GU.A_HasTool("Hellfire Torch") then
+            if GU.Dist(GHOUL_DESK.Position) <= 8 then
+                CommF:InvokeServer("Ectoplasm", "BuyCheck", 4)
+                CommF:InvokeServer("Ectoplasm", "Buy", 4)
+            else
+                BnnToTarget(GHOUL_DESK)
+            end
+        else
+            local boss = GU.FindBoss("Cursed Captain")
+            if boss then
+                GU.Kill(boss, still, false)
+                task.wait(5)
+            else
+                if R.hopGhoul then GU.Hop() end
+                Say("captain", "Đang chờ Cursed Captain spawn")
+                task.wait(5)
+            end
+        end
+    end
+
+    -- ======================= Đăng ký vòng lặp cho toggle =======================
+    R.defs = {
+        v2v3       = { interval = 0.3, fn = function() R.UpgradeV2V3() end },
+        v2v3Draco  = { interval = 0.3, fn = function() R.UpgradeDraco() end },
+        trialDraco = { interval = 0.1, fn = function() R.TrialDraco() end },
+        buyGear    = { interval = 0.3, fn = function() R.BuyGear() end },
+        trainDraco = { interval = 0.1, fn = function() R.TrainDraco() end },
+        getCyborg  = { interval = 0.1, fn = function() R.GetCyborg() end },
+        getGhoul   = { interval = 0.1, fn = function() R.GetGhoul() end },
+    }
+    function R.Toggle(key, on)
+        local d = R.defs[key]
+        if not d then return end
+        GU.Loop(key, on, d.interval, d.fn)
+    end
+
+    -- Nhãn "Acient One Draco Status" của banana: cập nhật 5 giây một lần
+    task.spawn(function()
+        while task.wait(5) and not Window.Destroyed do
+            if R.dracoLabel then
+                local ok, text = pcall(R.DracoStatus)
+                if ok then pcall(function() R.dracoLabel:Set("Ancient One: " .. tostring(text)) end) end
+            end
+        end
+    end)
 end
 
 -- STARTUP
