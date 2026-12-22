@@ -1,5 +1,5 @@
 -- Thu nhỏ giao diện: sửa vài hằng số kích thước của PhongUI ngay lúc tải (tab 36→30, hàng toggle 38→32,
--- nút 36→30, ô chọn 40→34, slider 58→52, thanh bên hẹp lại). Mẫu nào không khớp (thư viện đã đổi) thì bỏ qua,
+-- nút 36→30, ô chọn 40→34, slider 58→52; thanh bên rộng 25% và chữ tab cỡ 12 để tên tab hiện đủ). Mẫu nào không khớp (thư viện đã đổi) thì bỏ qua,
 -- hỏng hẳn thì tải bản gốc, nên không làm hub không chạy được.
 local Library = (function()
     local URL = "https://raw.githubusercontent.com/PHON94/UI-Phong/refs/heads/main/PhongUI%20(1).lua"
@@ -8,8 +8,10 @@ local Library = (function()
         { [==[BackgroundTransparency = tabStagingEnabled and 1 or 0.2,
             Size = UDim2.new(1, 0, 0, 36),]==], [==[BackgroundTransparency = tabStagingEnabled and 1 or 0.2,
             Size = UDim2.new(1, 0, 0, 30),]==], false },
-        { [==[local tabText = textLabel(tabButton, tabName, 12,]==], [==[local tabText = textLabel(tabButton, tabName, 11,]==], false },
-        { [==[math.floor(width * 0.215)]==], [==[math.floor(width * 0.19)]==], true },
+        { [==[local tabText = textLabel(tabButton, tabName, 12,]==], [==[local tabText = textLabel(tabButton, tabName, 12,]==], false },
+        { [==[math.floor(width * 0.215), 72, 148)]==], [==[math.floor(width * 0.26), 72, 200)]==], true },
+        { [==[math.clamp(tonumber(options.Width) or 600, 280, 600)]==], [==[math.clamp(tonumber(options.Width) or 600, 280, 760)]==], false },
+        { [==[math.clamp(tonumber(options.Height) or 390, 260, 390)]==], [==[math.clamp(tonumber(options.Height) or 390, 260, 480)]==], false },
         { [==[local value = control.Default == true
                 local row = make("Frame", {
                     BackgroundColor3 = theme.Surface2,
@@ -51,19 +53,12 @@ end)()
 local Window = Library:CreateWindow({
     Title             = "PhongdzHub",
     Theme             = "Aurora",
-    Width             = 540,
-    Height            = 390,
+    Width             = 660,
+    Height            = 440,
     LiquidGlass       = true,
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-  OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {2, 1, 2, 2, 2, 2},
-    TabBatchDelay       = 10,
-    TabRevealStagger    = 10,
 })
 
 -- =====================================================
@@ -2160,7 +2155,7 @@ local AutoClickLabel -- tạo ở section "Setting Farm" phía dưới (giữ th
 -- =====================================================
 local BringMobEnabled = false
 local BringMobCount   = 2
-local BringState      = { mob = nil, point = nil, cooling = false, resetQueued = false }
+local BringState      = { mob = nil, point = nil, cooling = false, resetQueued = false, held = {} }
 
 local function CleanMobName(s)
     if type(s) ~= "string" then return nil end
@@ -2263,6 +2258,7 @@ local function BringMob(target)
         BringState.mob = target
         local part = DetectPartMobBring(target.Name, target)
         BringState.point = part and part.CFrame or tHrp.CFrame
+        BringState.held = {}
         DeleteIgnoredMob()
     end
 
@@ -2316,7 +2312,11 @@ local function BringMob(target)
                 Instance.new("IntValue", m).Name = "Ignored"
                 task.wait(0.3)
             else
-                mHrp.CFrame = point * CFrame.new(0, math.random(0, 2), math.random(0, 2))
+                local placed = point * CFrame.new(0, math.random(0, 2), math.random(0, 2))
+                mHrp.CFrame = placed
+                mHrp.AssemblyLinearVelocity  = Vector3.zero
+                mHrp.AssemblyAngularVelocity = Vector3.zero
+                BringState.held[m] = placed -- vòng Heartbeat bên dưới giữ mob ở đây, không cho bị văng
                 task.spawn(function()
                     local hp = mHum.Health
                     task.wait(2.2)
@@ -2331,6 +2331,35 @@ local function BringMob(target)
             BringState.cooling = true
         end
     end
+end
+
+-- GIỮ MOB KHÔNG BỊ VĂNG: đánh bằng M1 trái ác quỷ (đạn / vụ nổ) đẩy mob đã gom đi rất xa, vì client đang
+-- điều khiển vật lý của mob. Mỗi khung hình: xoá vận tốc của mob đã gom; mob trôi khỏi điểm gom quá 6 studs
+-- thì kéo về lại. Mob chết, bị cờ Ignored hoặc bị trả về thì thả ra. Tắt Bring Mob thì thả hết.
+do
+    local lastNoclip = 0
+    game:GetService("RunService").Heartbeat:Connect(function()
+        local held = BringState.held
+        if not BringMobEnabled then
+            if next(held) then BringState.held = {} end
+            return
+        end
+        local doNoclip = tick() - lastNoclip > 0.5
+        if doNoclip then lastNoclip = tick() end
+        for m, cf in pairs(held) do
+            local hrp = m.Parent and m:FindFirstChild("HumanoidRootPart")
+            if not hrp or not BringIsAlive(m) or m:FindFirstChild("Ignored") then
+                held[m] = nil
+            else
+                hrp.AssemblyLinearVelocity  = Vector3.zero
+                hrp.AssemblyAngularVelocity = Vector3.zero
+                if (hrp.Position - cf.Position).Magnitude > 6 then
+                    hrp.CFrame = cf
+                end
+                if doNoclip then pcall(SizePart, m) end
+            end
+        end
+    end)
 end
 
 -- SimulationRadius (bnn line 21622): cho client quyền điều khiển mob ở xa.
