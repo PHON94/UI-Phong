@@ -59,13 +59,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-  OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {2, 1, 2, 2, 2, 2},
-    TabBatchDelay       = 10,
-    TabRevealStagger    = 10,
 })
 
 -- =====================================================
@@ -362,6 +355,8 @@ local function ToTarget(cf, useInstant)
 end
 
 local function FindNearestMob(nameList)
+    local held = PhongHeldBringTarget and PhongHeldBringTarget(nameList)
+    if held then return held end
     local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
     local enemies = workspace:FindFirstChild("Enemies")
     if not hrp or not enemies then return nil end
@@ -2162,7 +2157,7 @@ local AutoClickLabel -- tạo ở section "Setting Farm" phía dưới (giữ th
 -- =====================================================
 local BringMobEnabled = false
 local BringMobCount   = 2
-local BringState      = { mob = nil, point = nil, cooling = false, resetQueued = false, held = {} }
+local BringState      = { mob = nil, point = nil, cooling = false, resetQueued = false, held = {}, watching = {}, raid = { mob = nil, spot = nil, last = 0 } }
 
 local function CleanMobName(s)
     if type(s) ~= "string" then return nil end
@@ -2250,6 +2245,39 @@ local function DeleteIgnoredMob()
     end
 end
 
+-- DropGhostMob của vxeze (line 8289): trả mob về chỗ cũ, gắn "Ignored", quên mục tiêu nếu đó là mục tiêu gom
+BringState.drop = function(m)
+    local hrp = m and m:FindFirstChild("HumanoidRootPart")
+    if not hrp then return end
+    hrp.CFrame = m.WorldPivot
+    if not m:FindFirstChild("Ignored") then Instance.new("IntValue", m).Name = "Ignored" end
+    BringState.held[m] = nil
+    BringState.watching[m] = nil
+    if m == BringState.mob then BringState.mob, BringState.point = nil, nil end
+    task.wait(0.3)
+end
+
+-- WatchGhostMob của vxeze (line 8290): mỗi mob chỉ một bộ đếm. Sau 2.2s mới trả mob về khi CẢ BA đúng:
+--   máu không giảm, mob đã trôi quá 30 studs khỏi điểm gom hoặc có người khác ở gần.
+--   Mob chưa bị đánh nhưng vẫn đứng yên ở điểm gom thì được giữ lại (bản cũ của hub trả về ngay khi máu không đổi).
+BringState.watch = function(m)
+    if BringState.watching[m] then return end
+    local hum = m:FindFirstChildWhichIsA("Humanoid")
+    local hrp = m:FindFirstChild("HumanoidRootPart")
+    if not hum or not hrp then return end
+    BringState.watching[m] = true
+    local hp0, pos0 = hum.Health, hrp.Position
+    task.spawn(function()
+        task.wait(2.2)
+        BringState.watching[m] = nil
+        if not hrp.Parent or not BringIsAlive(m) then return end
+        if m:FindFirstChild("Ignored") or not BringMobEnabled then return end
+        if hum.Health < hp0 then return end
+        if (hrp.Position - pos0).Magnitude <= 30 and IsNetworkOwner2(hrp) then return end
+        BringState.drop(m)
+    end)
+end
+
 local function BringMob(target)
     if not BringMobEnabled then return end
     if not target or not target.Parent then return end
@@ -2314,28 +2342,75 @@ local function BringMob(target)
         if mHrp and mHum then
             SizePart(m)
             if not IsNetworkOwner2(mHrp) then
-                -- có người khác gần mob này → trả về, đánh dấu bỏ qua
-                mHrp.CFrame = m.WorldPivot
-                Instance.new("IntValue", m).Name = "Ignored"
-                task.wait(0.3)
+                -- có người khác gần mob này → trả về, đánh dấu bỏ qua (DropGhostMob của vxeze)
+                BringState.drop(m)
             else
                 local placed = point * CFrame.new(0, math.random(0, 2), math.random(0, 2))
                 mHrp.CFrame = placed
                 mHrp.AssemblyLinearVelocity  = Vector3.zero
                 mHrp.AssemblyAngularVelocity = Vector3.zero
                 BringState.held[m] = placed -- vòng Heartbeat bên dưới giữ mob ở đây, không cho bị văng
-                task.spawn(function()
-                    local hp = mHum.Health
-                    task.wait(2.2)
-                    -- máu không đổi = không bị đánh trúng → trả về + Ignored (bnn line 6474-6484)
-                    if m.Parent and mHum.Health == hp and not m:FindFirstChild("Ignored") then
-                        mHrp.CFrame = m.WorldPivot
-                        Instance.new("IntValue", m).Name = "Ignored"
-                        task.wait(0.3)
-                    end
-                end)
+                BringState.watch(m)
             end
             BringState.cooling = true
+        end
+    end
+end
+
+-- HeldBringTarget của vxeze (line 8129): khi đang gom thì giữ nguyên con mục tiêu của cụm (còn sống, chưa Ignored,
+-- cách mày <= 90 studs, đúng tên đang farm), không nhảy sang con khác nằm ngoài cụm. Hàm toàn cục để FindNearestMob
+-- và GU.NearestMob (khai báo ở chỗ khác) gọi được.
+function PhongHeldBringTarget(names)
+    if not BringMobEnabled then return nil end
+    local m = BringState.mob
+    if not m or not m.Parent or not m:FindFirstChild("HumanoidRootPart") then return nil end
+    local ok = type(names) == "table" and table.find(names, m.Name) ~= nil or m.Name == names
+    if not ok or not BringIsAlive(m) or m:FindFirstChild("Ignored") then return nil end
+    if lp:DistanceFromCharacter(m.HumanoidRootPart.Position) > 90 then return nil end
+    return m
+end
+
+-- BringMobRaid của vxeze (line 19715): bản gom riêng cho raid. Điểm gom = chỗ con mục tiêu đang đứng (không dùng spawn part),
+-- tối đa 2 con, bán kính 200, nhịp 0.1s, vị trí lệch ngẫu nhiên cả trái phải. Cùng cờ Bring Mob.
+function BringMobRaid(target)
+    if not BringMobEnabled or not target then return end
+    local tHrp = target:FindFirstChild("HumanoidRootPart")
+    if not tHrp then return end
+    local R = BringState.raid
+    if R.mob ~= target then
+        R.mob, R.spot = target, tHrp.CFrame
+        DeleteIgnoredMob()
+    end
+    if tick() - R.last < 0.1 then return end
+    R.last = tick()
+    local spot = R.spot
+    local myHrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+    if not spot or not myHrp or not IsNetworkOwner2(myHrp) then return end
+    if (myHrp.Position - tHrp.Position).Magnitude > 50 then return end
+    local list = {}
+    if not target:FindFirstChild("Ignored") then table.insert(list, target) end
+    local enemies = workspace:FindFirstChild("Enemies")
+    if enemies then
+        for _, m in ipairs(enemies:GetChildren()) do
+            if #list >= 2 then break end
+            if m ~= target and m.Name == target.Name
+                and not m:FindFirstChild("Ignored")
+                and BringIsAlive(m)
+                and IsNetworkOwner2(m.HumanoidRootPart)
+                and (m.HumanoidRootPart.Position - spot.Position).Magnitude <= 200 then
+                table.insert(list, m)
+            end
+        end
+    end
+    for _, m in ipairs(list) do
+        SizePart(m)
+        local mHrp = m:FindFirstChild("HumanoidRootPart")
+        if mHrp and IsNetworkOwner2(mHrp) then
+            local placed = spot * CFrame.new(math.random(-2, 2), math.random(0, 2), math.random(-2, 2))
+            mHrp.CFrame = placed
+            mHrp.AssemblyLinearVelocity  = Vector3.zero
+            mHrp.AssemblyAngularVelocity = Vector3.zero
+            BringState.held[m] = placed
         end
     end
 end
@@ -12666,7 +12741,7 @@ do
                 EquipSelectedWeapon()
                 ClickM1(mob)
                 SizePart(mob)
-                BringMob(mob)
+                BringMobRaid(mob)
                 local cat = (SelectedWeapon and SelectedWeapon:Get()) or "Melee"
                 BnnToTarget(r.CFrame * WeaponOffset(cat))
             until not MobAlive(mob) or not isOn() or Window.Destroyed
@@ -13466,6 +13541,8 @@ do
         local enemies = workspace:FindFirstChild("Enemies")
         if not hrp or not enemies then return nil end
         local list = type(names) == "table" and names or { names }
+        local held = PhongHeldBringTarget and PhongHeldBringTarget(list)
+        if held then return held end
         local best, bestDist = nil, math.huge
         for _, m in ipairs(enemies:GetChildren()) do
             if table.find(list, m.Name) and GU.Alive(m) then
