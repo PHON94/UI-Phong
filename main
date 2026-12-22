@@ -59,13 +59,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-  OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {2, 1, 2, 2, 2, 2},
-    TabBatchDelay       = 10,
-    TabRevealStagger    = 10,
 })
 
 -- =====================================================
@@ -1187,7 +1180,7 @@ do
         local ok, text = pcall(function() return CommF:InvokeServer("CakePrinceSpawner", true) end)
         text = (ok and type(text) == "string") and text or ""
         if text:find("open the portal now") then
-            cakeText = "Cake Prince: portal sẵn sàng ✅"
+            cakeText = "Cake Prince: portal ready ✅"
         else
             local digits = text:gsub("%D", "")
             cakeText = "Cake Prince: " .. (digits ~= "" and digits or "?") .. " Mobs"
@@ -1301,7 +1294,7 @@ do
 
     local JobBox = ServerSection:CreateTextbox({
         Name        = "Input JobId",
-        Placeholder = "Dán JobId vào đây",
+        Placeholder = "Type here",
     })
 
     local spamJoin, joining = false, false
@@ -1318,18 +1311,18 @@ do
         Name = "Join JobId",
         Callback = function()
             local jobId = tostring(JobBox:Get() or ""):gsub("%s+", "")
-            if jobId == "" then Notify("Nhập JobId trước.") return end
+            if jobId == "" then Notify("Enter JobId first.") return end
             if jobId:find("BananaCat-", 1, true) then
-                Notify("JobId mã hóa BananaCat- không được hỗ trợ, dùng JobId thường.")
+                Notify("BananaCat- encrypted JobId is not supported, use a normal JobId.")
                 return
             end
-            if jobId == game.JobId then Notify("Đang ở đúng server này rồi.") return end
+            if jobId == game.JobId then Notify("Already in this server.") return end
 
             if not spamJoin then
                 TeleportToJob(jobId)
                 return
             end
-            if joining then Notify("Đang spam join...") return end
+            if joining then Notify("Spamming join...") return end
             joining = true
             task.spawn(function()
                 -- bản gốc gọi mỗi frame; ở đây mỗi 0.5s cho nhẹ remote
@@ -1346,7 +1339,7 @@ do
         Name = "Copy JobId",
         Callback = function()
             pcall(function() setclipboard(tostring(game.JobId)) end)
-            Notify("Đã copy JobId.")
+            Notify("JobId copied.")
         end,
     })
 
@@ -1416,7 +1409,7 @@ do
             hopRunning = enabled == true
             if not hopRunning then return end
             task.spawn(function()
-                Notify("Hop Server: chờ " .. hopDelay .. "s rồi đổi server.")
+                Notify("Hop Server: waiting " .. hopDelay .. "s then hopping server.")
                 while hopRunning and not Window.Destroyed do
                     task.wait((getgenv().PhongSF or {}).hopDelay or hopDelay)
                     if not hopRunning then break end
@@ -1428,7 +1421,7 @@ do
     })
 
     ServerSection:CreateSlider({
-        Name     = "Time Hop Server (giây)",
+        Name     = "Time Hop Server",
         Min      = 1,
         Max      = 30,
         Default  = 5,
@@ -1506,7 +1499,7 @@ do
         Callback = function(enabled)
             lessRunning = enabled == true
             if lessRunning then
-                Notify("Đang tìm server ít người (<= 3)...")
+                Notify("Finding a low-player server (<= 3)...")
                 task.spawn(HopLessPeople)
             end
         end,
@@ -1743,7 +1736,7 @@ do
             aimWarned = true
             Window:Notify({
                 Title    = "PhongdzHub",
-                Content  = "Executor không hỗ trợ hook aim (getrawmetatable/newcclosure), skill trái sẽ bắn theo camera.",
+                Content  = "Executor does not support the aim hook (getrawmetatable/newcclosure), fruit skills will fire toward the camera.",
                 Duration = 5,
             })
         end
@@ -1805,7 +1798,7 @@ do
     end
 
     local READER_NAMES = { "Get()", "GetSelected()", "GetSelection()", "GetValues()",
-                           ".Selected", ".Values", ".Selection", ".Value", "Get(nhóm)" }
+                           ".Selected", ".Values", ".Selection", ".Value", "Get(group)" }
     local READERS = {
         function(api) return api:Get() end,
         function(api) return api:GetSelected() end,
@@ -1837,7 +1830,7 @@ do
             local ok, tbl = pcall(reader, selectorApi)
             if ok and type(tbl) == "table" and ApplyAll(tbl) then
                 readMode = i
-                SetSelectorStatus("đọc lựa chọn qua " .. READER_NAMES[i] .. " ✅")
+                SetSelectorStatus("reading selection via " .. READER_NAMES[i] .. " ✅")
                 return
             end
         end
@@ -1860,7 +1853,7 @@ do
         end
         if applied then
             callbackSeen = true
-            if not readMode then SetSelectorStatus("nhận lựa chọn qua Callback ✅") end
+            if not readMode then SetSelectorStatus("selection received via Callback ✅") end
         end
     end
 
@@ -1878,7 +1871,7 @@ do
     end
 
     local SelectSection = SkillTab:CreateSection("Select Skills")
-    SelectorStatus = SelectSection:CreateLabel({ Name = "Skill selector: đang khởi tạo..." })
+    SelectorStatus = SelectSection:CreateLabel({ Name = "Skill selector: initializing..." })
 
     local built = false
     if type(SelectSection.CreateSkillSelector) == "function" then
@@ -1897,12 +1890,12 @@ do
         if ok and result then
             selectorApi = result
             built = true
-            SetSelectorStatus("đã tạo, đang dò cách đọc lựa chọn...")
+            SetSelectorStatus("created, probing how to read the selection...")
         end
     end
 
     if not built then
-        SetSelectorStatus("thư viện chưa có CreateSkillSelector (hoặc tạo lỗi), dùng công tắc từng phím")
+        SetSelectorStatus("library has no CreateSkillSelector (or it failed), using per-key toggles")
         BuildToggleSelectors(SelectSection)
     else
         task.spawn(function()
@@ -1913,7 +1906,7 @@ do
                 if not readMode and not callbackSeen then
                     tries += 1
                     if tries == 6 then
-                        SetSelectorStatus("⚠️ chưa đọc được lựa chọn, đang dùng mặc định chọn hết")
+                        SetSelectorStatus("⚠️ cannot read the selection, defaulting to all selected")
                     end
                 end
             end
@@ -2979,7 +2972,7 @@ do
             AttackNoAnimation = enabled == true
             Window:Notify({
                 Title   = "PhongdzHub",
-                Content = AttackNoAnimation and "Attack No Animation ON" or "Attack No Animation OFF (đánh có animation)",
+                Content = AttackNoAnimation and "Attack No Animation ON" or "Attack No Animation OFF (animation on)",
                 Duration = 2,
             })
         end,
@@ -3413,9 +3406,6 @@ do
         Name = "Speed Tween", Min = 50, Max = 1000, Default = getgenv().TweenSpeed or 190,
         Callback = function(v) getgenv().TweenSpeed = math.max(50, v) end,
     })
-    SFSection:CreateLabel({
-        Name = "Banana khuyên 350 (mặc định hub là 190). Cao hơn thì nhanh hơn nhưng dễ bị server kéo lại.",
-    })
 
     -- FastTween (risk) + FastTween Speed (banana: tween an toàn 190, FastTween tối đa 350).
     -- Bản này đơn giản hơn banana: bật = đặt TweenSpeed theo slider (190-350), tắt = trả về tốc độ trước đó.
@@ -3452,7 +3442,7 @@ do
         Options     = { "Any", "Singapore", "United States", "Brazil", "Germany", "India", "Netherlands",
                         "Poland", "South Africa", "Hong Kong", "Indonesia", "Greece", "Qatar" },
         Default     = "Any",
-        Placeholder = "Chọn vùng server",
+        Placeholder = "Select Zone",
         Height      = 120,
         Callback    = function(option) if option then SF.region = option end end,
     })
@@ -3557,10 +3547,10 @@ end
 
 local function farmLevelLoop()
     if not GuideModule or not QuestsModule then
-        FarmStatus:Set("Status: ❌ Không đọc được GuideModule/Quests của game")
+        FarmStatus:Set("Status: ❌ Cannot read the game GuideModule/Quests")
         Window:Notify({
             Title = "PhongdzHub",
-            Content = "Farm Level cần GuideModule và Quests của game, không đọc được.",
+            Content = "Farm Level needs the game GuideModule and Quests, which could not be read.",
             Duration = 4,
         })
         farmRunning = false
@@ -3605,7 +3595,7 @@ local function farmLevelLoop()
 
             local quest = GetBestQuest(level)
             if not quest or not quest.Pos then
-                FarmStatus:Set("Status: Không tìm thấy quest phù hợp level " .. level)
+                FarmStatus:Set("Status: No quest found for level " .. level)
                 task.wait(1)
                 return
             end
@@ -3652,7 +3642,7 @@ local function farmLevelLoop()
                     return
                 end
 
-                FarmStatus:Set("Status: Đang nhận quest " .. tostring(quest.QuestName) .. "...")
+                FarmStatus:Set("Status: Taking quest " .. tostring(quest.QuestName) .. "...")
                 task.wait(2) -- bnn TakeQuestLevel: chờ 2s sau khi tới NPC
 
                 local accepted, lastResp = false, nil
@@ -3678,12 +3668,12 @@ local function farmLevelLoop()
                     questState.seenActive   = false
                     questState.lastActiveMob = nil
                     questState.kills, questState.need, questState.killsDoneAt = 0, quest.Need, nil
-                    FarmStatus:Set("Status: Đã nhận quest → " .. tostring(quest.Mob) .. " ✅")
+                    FarmStatus:Set("Status: Quest taken → " .. tostring(quest.Mob) .. " ✅")
                 else
                     -- Nhận thất bại: không đứng chờ ở NPC, đánh không quest rồi thử lại sau 30s
                     questState.nextRequestAt = tick() + 30
                     questState.kills, questState.killsDoneAt = 0, nil
-                    FarmStatus:Set("Status: Không nhận được quest (" .. tostring(lastResp) .. "), đánh không quest")
+                    FarmStatus:Set("Status: Could not take quest (" .. tostring(lastResp) .. "), farming without quest")
                 end
                 return
             end
@@ -3711,7 +3701,7 @@ local function farmLevelLoop()
                 else
                     -- không có spawn part nào khớp tên (khác bnn): bay về khu NPC quest chờ mob
                     BnnToTarget(CFrame.new(npcPos) * CFrame.new(0, 60, 0))
-                    FarmStatus:Set("Status: Chờ " .. target .. " (không có spawn point), ở khu NPC...")
+                    FarmStatus:Set("Status: Waiting for " .. target .. " (no spawn point), staying at the NPC area...")
                 end
                 return
             end
@@ -3838,7 +3828,7 @@ local function farmBonesLoop()
         FarmStatus:Set("Status: ⚠️ Not in Sea 3! Travelling...")
         Window:Notify({
             Title   = "PhongdzHub",
-            Content = "Bones cần Sea 3 — đang travel...",
+            Content = "Bones needs Sea 3 — traveling...",
             Duration = 4,
         })
         -- TravelZou = travel sang Sea 3 (bnn line 781, 2197)
@@ -3887,7 +3877,7 @@ local function farmBonesLoop()
                 -- tín hiệu chập chờn (mất < 3s) không được coi là đã xong quest
                 local questActive = hasNow or tick() - questState.lastActiveAt < 3
                 if not quest then
-                    FarmStatus:Set("Status: Auto Quest cần level >= 2025, đang đánh không quest")
+                    FarmStatus:Set("Status: Auto Quest needs level >= 2025, farming without quest")
                 elseif questActive then
                     questState.seenActive = true
                     local active = questState.lastActiveMob
@@ -3896,7 +3886,7 @@ local function farmBonesLoop()
                         if tick() >= questState.nextAbandonAt then
                             questState.nextAbandonAt = tick() + 5
                             pcall(function() CommF:InvokeServer("AbandonQuest") end)
-                            FarmStatus:Set("Status: Bỏ quest không thuộc khu bones...")
+                            FarmStatus:Set("Status: Abandoning quest outside the bones area...")
                         end
                         return
                     end
@@ -3914,7 +3904,7 @@ local function farmBonesLoop()
                         return
                     end
 
-                    FarmStatus:Set("Status: Đang nhận quest...")
+                    FarmStatus:Set("Status: Taking quest...")
                     local okReq, resp = pcall(function()
                         return CommF:InvokeServer("StartQuest", BONE_QUEST, quest.Id)
                     end)
@@ -3928,11 +3918,11 @@ local function farmBonesLoop()
                         questState.acceptedAt   = tick()
                         questState.seenActive   = false
                         questState.lastActiveMob = nil
-                        FarmStatus:Set("Status: Đã nhận quest → " .. quest.Mob .. " ✅")
+                        FarmStatus:Set("Status: Quest taken → " .. quest.Mob .. " ✅")
                     else
                         -- Nhận thất bại: không đứng chờ ở NPC, đánh không quest rồi thử lại sau 30s
                         questState.nextRequestAt = tick() + 30
-                        FarmStatus:Set("Status: Không nhận được quest (" .. tostring(resp) .. "), đánh không quest")
+                        FarmStatus:Set("Status: Could not take quest (" .. tostring(resp) .. "), farming without quest")
                     end
                     return
                 end
@@ -4081,7 +4071,7 @@ function PhongKata.Loop()
     end
     if not isInSea3 then
         FarmStatus:Set("Status: ⚠️ Not in Sea 3! Travelling...")
-        Window:Notify({ Title = "PhongdzHub", Content = "Katakuri cần Sea 3 — đang travel...", Duration = 4 })
+        Window:Notify({ Title = "PhongdzHub", Content = "Katakuri needs Sea 3 — traveling...", Duration = 4 })
         local ok, err = pcall(function() CommF:InvokeServer("TravelZou") end)
         if not ok then FarmStatus:Set("Status: ❌ Travel failed: " .. tostring(err)) end
         farmRunning = false
@@ -4108,7 +4098,7 @@ function PhongKata.Loop()
             if not PhongKata.ignoreBoss then
                 local boss = FindCakePrince()
                 if boss then
-                    FarmStatus:Set("Status: Đánh Cake Prince...")
+                    FarmStatus:Set("Status: Fighting Cake Prince...")
                     repeat
                         task.wait()
                         local c2   = lp.Character
@@ -4145,7 +4135,7 @@ function PhongKata.Loop()
                 end
                 local questActive = hasNow or tick() - questState.lastActiveAt < 3
                 if not quest then
-                    FarmStatus:Set("Status: Auto Quest cần level >= 2250, đang đánh không quest")
+                    FarmStatus:Set("Status: Auto Quest needs level >= 2250, farming without quest")
                 elseif questActive then
                     questState.seenActive = true
                     local active = questState.lastActiveMob
@@ -4154,7 +4144,7 @@ function PhongKata.Loop()
                         if tick() >= questState.nextAbandonAt then
                             questState.nextAbandonAt = tick() + 5
                             pcall(function() CommF:InvokeServer("AbandonQuest") end)
-                            FarmStatus:Set("Status: Bỏ quest không thuộc Cake Land...")
+                            FarmStatus:Set("Status: Abandoning quest outside Cake Land...")
                         end
                         return
                     end
@@ -4169,7 +4159,7 @@ function PhongKata.Loop()
                         FarmStatus:Set("Status: Flying to Quest NPC... " .. QuestSignalText())
                         return
                     end
-                    FarmStatus:Set("Status: Đang nhận quest...")
+                    FarmStatus:Set("Status: Taking quest...")
                     local okReq, resp = pcall(function()
                         return CommF:InvokeServer("StartQuest", KATA_QUEST, quest.Id)
                     end)
@@ -4181,10 +4171,10 @@ function PhongKata.Loop()
                         questState.acceptedAt    = tick()
                         questState.seenActive    = false
                         questState.lastActiveMob = nil
-                        FarmStatus:Set("Status: Đã nhận quest → " .. quest.Mob .. " ✅")
+                        FarmStatus:Set("Status: Quest taken → " .. quest.Mob .. " ✅")
                     else
                         questState.nextRequestAt = tick() + 30
-                        FarmStatus:Set("Status: Không nhận được quest (" .. tostring(resp) .. "), đánh không quest")
+                        FarmStatus:Set("Status: Could not take quest (" .. tostring(resp) .. "), farming without quest")
                     end
                     return
                 end
@@ -4257,7 +4247,7 @@ FarmSection:CreateToggle({
         autoQuestEnabled = enabled == true
         Window:Notify({
             Title = "PhongdzHub",
-            Content = autoQuestEnabled and "Auto Quest ON: sẽ nhận nhiệm vụ." or "Auto Quest OFF: chỉ đánh quái.",
+            Content = autoQuestEnabled and "Auto Quest ON: will take quests." or "Auto Quest OFF: mobs only.",
             Duration = 2,
         })
     end,
@@ -4345,14 +4335,13 @@ MasterySection:CreateSelectionBox({
     Name        = "Select Method Farm Mastery",
     Options     = { "Blox Fruit", "Gun" },
     Default     = "Blox Fruit",
-    Placeholder = "Chọn vũ khí mastery",
+    Placeholder = "Select Mastery Weapon",
     Height      = 90,
     Callback    = function(option)
         if option then MasteryState.method = option end
     end,
 })
 
-MasterySection:CreateLabel({ Name = "Gun: chỉ dùng skill, chưa có bắn M1 (ShootM1)" })
 
 MasterySection:CreateSlider({
     Name     = "Health %",
@@ -4375,13 +4364,13 @@ MasterySection:CreateToggle({
         if not NameWeapon(MasteryState.method) then
             Window:Notify({
                 Title   = "PhongdzHub",
-                Content = "Không thấy vũ khí " .. MasteryState.method .. " trong túi, sẽ đánh bình thường.",
+                Content = "Weapon " .. MasteryState.method .. " not found in inventory, attacking normally.",
                 Duration = 4,
             })
         elseif not farmRunning then
             Window:Notify({
                 Title   = "PhongdzHub",
-                Content = "Farm Mastery chạy trong Farm Level / Farm Bones, hãy bật Start Farm.",
+                Content = "Farm Mastery runs inside Farm Level / Farm Bones, turn on Start Farm.",
                 Duration = 4,
             })
         end
@@ -4488,19 +4477,19 @@ do
 
         local material = State.Selected
         if not material then
-            FarmStatus:Set("Status: Chọn Select Material trước, chưa có gì để farm")
+            FarmStatus:Set("Status: Select a material first, nothing to farm")
             task.wait(1)
             return true
         end
 
         local mobs, needSea = GetMaterialMobs(material)
         if needSea then
-            FarmStatus:Set("Status: " .. material .. " chỉ rơi ở Sea " .. needSea .. ", đang travel...")
+            FarmStatus:Set("Status: " .. material .. " only drops in Sea " .. needSea .. ", traveling...")
             if tick() - lastTravelAt > 15 then
                 lastTravelAt = tick()
                 Window:Notify({
                     Title    = "PhongdzHub",
-                    Content  = material .. " chỉ rơi ở Sea " .. needSea .. " — đang travel...",
+                    Content  = material .. " only drops in Sea " .. needSea .. " — traveling...",
                     Duration = 4,
                 })
                 pcall(function() CommF:InvokeServer(SEA_TRAVEL[needSea]) end)
@@ -4509,7 +4498,7 @@ do
             return true
         end
         if not mobs then
-            FarmStatus:Set("Status: Không hỗ trợ nguyên liệu " .. tostring(material))
+            FarmStatus:Set("Status: Unsupported material " .. tostring(material))
             task.wait(1)
             return true
         end
@@ -4539,7 +4528,7 @@ do
                 FarmStatus:Set("Status: Searching " .. material .. " mobs...")
                 task.wait(0.5)
             else
-                FarmStatus:Set("Status: Không thấy spawn point của mob " .. material .. " ở Sea này")
+                FarmStatus:Set("Status: Spawn point not found for mob " .. material .. " in this Sea")
                 task.wait(1)
             end
             return true
@@ -4601,7 +4590,7 @@ do
                 if tick() - warnedAt > 8 then
                     warnedAt = tick()
                     pcall(function()
-                        Window:Notify({ Title = "PhongdzHub", Content = "[Farm Material] lỗi: " .. string.sub(tostring(err), 1, 120), Duration = 4 })
+                        Window:Notify({ Title = "PhongdzHub", Content = "[Farm Material] error: " .. string.sub(tostring(err), 1, 120), Duration = 4 })
                     end)
                 end
                 task.wait(1)
@@ -4622,7 +4611,7 @@ do
     MaterialSection:CreateSelectionBox({
         Name        = "Select Material",
         Options     = materialNames,
-        Placeholder = "Chọn nguyên liệu",
+        Placeholder = "Select Material",
         Height      = 140,
         Callback    = function(option)
             if option then
@@ -4642,7 +4631,7 @@ do
                 if farmRunning then
                     Window:Notify({
                         Title    = "PhongdzHub",
-                        Content  = "Start Farm đang chạy: hai vòng sẽ giành vị trí của nhau, nên tắt Start Farm.",
+                        Content  = "Start Farm is running: both loops will fight over the position, turn off Start Farm.",
                         Duration = 4,
                     })
                 end
@@ -4968,7 +4957,7 @@ do
                 unsupportedWarned = true
                 Window:Notify({
                     Title = "PhongdzHub",
-                    Content = "Race " .. tostring(race) .. " chưa có trial trong Auto Trial.",
+                    Content = "Race " .. tostring(race) .. " has no trial in Auto Trial.",
                     Duration = 4,
                 })
             end
@@ -5086,17 +5075,17 @@ do
                 notSea3Warned = true
                 Window:Notify({
                     Title = "PhongdzHub",
-                    Content = "Temple of Time chỉ có ở Sea 3. Hãy sang Sea 3 rồi bật lại Auto Trial.",
+                    Content = "Temple of Time is only in Sea 3. Go to Sea 3 and turn Auto Trial on again.",
                     Duration = 5,
                 })
             end
-            SetStatus("Trial: ⚠️ Không ở Sea 3")
+            SetStatus("Trial: ⚠️ Not in Sea 3")
             return
         end
 
         -- Đã ở vùng Temple: không tự bay tới đồng hồ (đó là chức năng riêng), chỉ chờ Temple load xong
         if InTempleArea() then
-            SetStatus("Trial: ⏳ Đã ở vùng Temple, chờ Temple load")
+            SetStatus("Trial: ⏳ In the Temple area, waiting for Temple to load")
             return
         end
 
@@ -5112,21 +5101,21 @@ do
                 lockedWarned = true
                 Window:Notify({
                     Title = "PhongdzHub",
-                    Content = "Temple of Time chưa mở (RaceV4Progress = " .. tostring(progress) .. ").",
+                    Content = "Temple of Time not open (RaceV4Progress = " .. tostring(progress) .. ").",
                     Duration = 5,
                 })
             end
-            SetStatus("Trial: 🔒 Temple chưa mở")
+            SetStatus("Trial: 🔒 Temple not open")
             return
         end
 
         local npc = FindNpc("Mysterious Force")
         if not npc then
-            SetStatus("Trial: 🔎 Đang tìm NPC Mysterious Force")
+            SetStatus("Trial: 🔎 Looking for Mysterious Force NPC")
             return
         end
         if lp:DistanceFromCharacter(npc:GetPivot().Position) > 10 then
-            SetStatus("Trial: 🧭 Đi tới Mysterious Force")
+            SetStatus("Trial: 🧭 Going to Mysterious Force")
             BnnToTarget(npc:GetPivot() * CFrame.new(0, 0, 4))
             return
         end
@@ -5175,7 +5164,7 @@ do
                 if not V4.trial or not RaidTimerVisible() then return end
 
                 local race = lp.Data.Race.Value
-                SetStatus("Trial: ⚔️ Đang làm trial " .. tostring(race))
+                SetStatus("Trial: ⚔️ Doing trial " .. tostring(race))
                 RunRaceTrial(race)
             else
                 if not temple then return end
@@ -5185,7 +5174,7 @@ do
                     return temple[race .. "Corridor"].Door.Door.RightDoor.Union
                 end)
                 if not ok or not door then return end
-                SetStatus("Trial: 🚪 Chờ ở cửa " .. tostring(race))
+                SetStatus("Trial: 🚪 Waiting at the door of " .. tostring(race))
                 if lp:DistanceFromCharacter(door.Position) > 8 then
                     BnnToTarget(door.CFrame)
                 end
@@ -5371,7 +5360,7 @@ do
             if type(info) ~= "table" or not info.HadPoint then return end
             local gear = RV.DetectGearUp(info)
             if not gear then return end
-            -- Loại theo từng ô (Gear 2/3/4); "Theo Select Gear V4" hoặc ô khác thì dùng loại chung
+            -- Loại theo từng ô (Gear 2/3/4); "Follow Select Gear V4" hoặc ô khác thì dùng loại chung
             local pick = RV.slotType[gear]
             local kind = (pick == "Alpha" or pick == "Omega") and pick or (RV.gear == "Alpha" and "Alpha" or "Omega")
             CommF:InvokeServer("TempleClock", "SpendPoint", gear, kind)
@@ -5614,7 +5603,7 @@ do
                 end
                 local temple = GetTemple()
                 if not temple then return end -- đã tới nơi, chờ Temple load xong
-                SetStatus("Pull Lever: 🧲 Đi gạt cần")
+                SetStatus("Pull Lever: 🧲 Going to pull the lever")
                 local lever = temple.Lever
                 local z = lever.Lever.CFrame.Z
                 if z > RV.LEVER_CF.Z + 0.2 or z < RV.LEVER_CF.Z - 0.2 then
@@ -5711,7 +5700,7 @@ do
         function RV.AddButton(section, name, callback)
             local function run()
                 local ok, err = pcall(callback)
-                if not ok then RV.Notify(name .. ": lỗi " .. tostring(err)) end
+                if not ok then RV.Notify(name .. ": error " .. tostring(err)) end
             end
             local made = false
             if type(section.CreateActionButton) == "function" then
@@ -5770,14 +5759,14 @@ do
         })
         TrialSection:CreateSelectionBox({
             Name = "Select Gear V4", Options = { "Alpha", "Omega" }, Default = "Omega",
-            Placeholder = "Chọn Alpha hoặc Omega", Height = 70,
+            Placeholder = "Select Alpha or Omega", Height = 70,
             Callback = function(option) RV.gear = option end,
         })
         -- Hub thêm: chọn loại riêng cho từng ô (banana chỉ có một loại chung)
         for _, slot in ipairs({ "Gear2", "Gear3", "Gear4" }) do
             TrialSection:CreateSelectionBox({
-                Name = "Type " .. slot, Options = { "Theo Select Gear V4", "Alpha", "Omega" },
-                Default = "Theo Select Gear V4", Placeholder = "Loại cho " .. slot, Height = 90,
+                Name = "Type " .. slot, Options = { "Follow Select Gear V4", "Alpha", "Omega" },
+                Default = "Follow Select Gear V4", Placeholder = "Type for " .. slot, Height = 90,
                 Callback = function(option) RV.slotType[slot] = option end,
             })
         end
@@ -5814,7 +5803,7 @@ do
         RV.AddButton(TrialSection, "Refresh Player", function()
             if type(TrialSection.CreateMultiSelectionBox) ~= "function" then return end
             local old = RV.FindBoxHolder("Select Players Multi")
-            if not old then RV.Notify("Không tìm thấy khung Select Players Multi để làm mới.") return end
+            if not old then RV.Notify("Select Players Multi box not found to refresh.") return end
             local order = old.LayoutOrder
             old.Name = "MultiSelectionBoxOld"
             RV.BuildPlayerBox()
@@ -5858,7 +5847,6 @@ do
         Callback = function(enabled) V4.doorV3 = enabled == true end,
     })
 
-    TrialSection:CreateLabel({ Name = "Auto Reset: tự chết khi hết trial để qua phần Kill. Khi đó Auto Trial không tự tắt." })
 
     -- Vòng chạy Auto Trial + Auto Reset Character (vòng gốc 17308-17327)
     task.spawn(function()
@@ -5887,7 +5875,7 @@ do
         Name        = "Select Weapon Attack Trial",
         Options     = { "Melee", "Sword", "Blox Fruit" },
         Default     = "Melee",
-        Placeholder = "Chọn vũ khí đánh người chơi",
+        Placeholder = "Select player-fight weapon",
         Height      = 90,
         Callback    = function(option)
             if option then V4.weapon = option end
@@ -5905,7 +5893,7 @@ do
                 if not NameWeapon(V4.weapon) then
                     Window:Notify({
                         Title = "PhongdzHub",
-                        Content = "Không thấy vũ khí " .. V4.weapon .. " trong túi.",
+                        Content = "Weapon " .. V4.weapon .. " not found in inventory.",
                         Duration = 4,
                     })
                 end
@@ -5925,7 +5913,6 @@ do
         Callback = function(enabled) V4.onlyKen = enabled == true end,
     })
 
-    KillSection:CreateLabel({ Name = "Bật Kill trước khi vào trial. Chỉ chạy khi Forcefield của Temple đã hạ và còn RaidTimer." })
 
     -- PlayerTrial (17199): chọn người chơi còn sống đứng trong vùng Forcefield (dư 15 studs).
     -- Ưu tiên người đánh được (IsVulnerable) rồi tới gần nhất; người nằm trong skip[player] (mốc thời gian) bị xếp sau cùng,
@@ -6140,7 +6127,7 @@ do
         Callback = function(on)
             PhongRace.fully = on == true
             if on and not (PhongGU and PhongGU.on and PhongGU.on.getCyborg) then
-                Window:Notify({ Title = "PhongdzHub", Content = "Bật Auto Get Cyborg nữa nhé.", Duration = 4 })
+                Window:Notify({ Title = "PhongdzHub", Content = "Turn on Auto Get Cyborg too.", Duration = 4 })
             end
         end,
     })
@@ -6187,7 +6174,7 @@ do
     local function AddButton(section, name, callback)
         local function run()
             local ok, err = pcall(callback)
-            if not ok then ShopNotify(name .. ": lỗi " .. tostring(err)) end
+            if not ok then ShopNotify(name .. ": error " .. tostring(err)) end
         end
         local made = false
         if type(section.CreateActionButton) == "function" then
@@ -6226,12 +6213,12 @@ do
 
     AddButton(MiscSection, "Redeem Code", function()
         local redeem = ShopRemotes:WaitForChild("Redeem", 5)
-        if not redeem then ShopNotify("Không thấy remote Redeem.") return end
+        if not redeem then ShopNotify("Redeem remote not found.") return end
         task.spawn(function()
             for _, code in ipairs(REDEEM_CODES) do
                 pcall(function() redeem:InvokeServer(code) end)
             end
-            ShopNotify("Đã thử " .. #REDEEM_CODES .. " code.")
+            ShopNotify("Tried " .. #REDEEM_CODES .. " codes.")
         end)
     end)
 
@@ -6376,7 +6363,7 @@ do
     local function AddButton(section, name, callback)
         local function run()
             local ok, err = pcall(callback)
-            if not ok then LPNotify(name .. ": lỗi " .. tostring(err)) end
+            if not ok then LPNotify(name .. ": error " .. tostring(err)) end
         end
         local made = false
         if type(section.CreateActionButton) == "function" then
@@ -6444,7 +6431,7 @@ do
     local function ShowItem()
         local expChat = CoreGui:FindFirstChild("ExperienceChat")
         local bubble  = expChat and expChat:FindFirstChild("bubbleChat")
-        if not bubble then LPNotify("Không thấy ExperienceChat.bubbleChat.") return end
+        if not bubble then LPNotify("ExperienceChat.bubbleChat not found.") return end
 
         -- Đang hiện → bấm lần nữa để tắt
         if bubble:FindFirstChild("Right") then
@@ -6703,7 +6690,7 @@ do
     PlayerSection:CreateSelectionBox({
         Name        = "Change Team",
         Options     = { "Pirates", "Marines" },
-        Placeholder = "Chọn team để đổi ngay",
+        Placeholder = "Select Team",
         Height      = 70,
         Callback    = function(option)
             if option then
@@ -6831,7 +6818,7 @@ do
             end
         end
     end)
-    if not okScan then warn("[Local Player] quét NPC lỗi: " .. tostring(errScan)) end
+    if not okScan then warn("[Local Player] NPC scan error: " .. tostring(errScan)) end
     table.sort(npcNames)
 
     -- Danh sách đảo theo sea; dòng nào đọc từ _WorldOrigin.Locations thì tính lúc chạy
@@ -6924,7 +6911,7 @@ do
     TeleportSection:CreateSelectionBox({
         Name        = "Select Npc",
         Options     = npcNames,
-        Placeholder = "Chọn NPC",
+        Placeholder = "Select Npc",
         Height      = 140,
         Callback    = function(option) selectedNpc = option end,
     })
@@ -6936,7 +6923,7 @@ do
     TeleportSection:CreateSelectionBox({
         Name        = "Select Island",
         Options     = islandNames,
-        Placeholder = SeaIndex() and "Chọn đảo" or "Không nhận ra Sea",
+        Placeholder = SeaIndex() and "Select Island" or "Sea not recognized",
         Height      = 140,
         Callback    = function(option) selectedIsland = option end,
     })
@@ -7229,7 +7216,7 @@ do
                 if not paused then
                     local hum = GetHum()
                     if not hum or hum.SeatPart ~= seat then
-                        WarnOnce("BoatNotSeated", "Chưa ngồi trên ghế thuyền nên server không nhận vị trí tween. Đã dừng tween.")
+                        WarnOnce("BoatNotSeated", "Not seated in the boat seat so the server ignores the tween position. Tween stopped.")
                         finish(Enum.PlaybackState.Cancelled)
                         break
                     end
@@ -7450,7 +7437,7 @@ do
         if not (getupvalues and debug and debug.getupvalue and debug.setupvalue) then
             if not dsWarned then
                 dsWarned = true
-                SeaNotify("Executor không có getupvalues/debug.getupvalue, không bắn được Dragonstorm.")
+                SeaNotify("Executor has no getupvalues/debug.getupvalue, cannot fire Dragonstorm.")
             end
             return
         end
@@ -7551,7 +7538,7 @@ do
             else
                 local choice = SE.boat
                 if not choice then
-                    WarnOnce("SelectBoat", "Chọn thuyền ở Sea Event > Select Boat trước đã.")
+                    WarnOnce("SelectBoat", "Select a boat in Sea Event > Select Boat first.")
                     return
                 end
                 local isBrigade = choice == "Brigade"
@@ -7648,7 +7635,7 @@ do
             if on and name ~= "Only Farm Ship Brigade" then picked = true break end
         end
         if not picked then
-            WarnOnce("NoSeaEvent", "Chưa chọn sự kiện nào ở Sea Event > Select Sea Events.")
+            WarnOnce("NoSeaEvent", "No event selected in Sea Event > Select Sea Events.")
             return
         end
 
@@ -7786,7 +7773,7 @@ do
             end)
             if ok and conn then animConn = conn return end
         end
-        WarnOnce("BeastNoAnim", "Auto Dodge Seabeast: không tìm thấy Humanoid/Animator của Seabeast để theo dõi skill.")
+        WarnOnce("BeastNoAnim", "Auto Dodge Seabeast: Seabeast Humanoid/Animator not found to track skills.")
     end
     local beastDodgeRunning = false
     local function BeastDodgeLoop()
@@ -7815,7 +7802,6 @@ do
     -- =====================================================
     local function AddToggle(section, name, desc, callback)
         local ctl = section:CreateToggle({ Name = name, Desc = desc, Default = false, Callback = callback })
-        if desc then section:CreateLabel({ Name = "   " .. desc }) end
         return ctl
     end
 
@@ -7932,7 +7918,7 @@ do
     local function AddButton(section, name, callback)
         local function run()
             local ok, err = pcall(callback)
-            if not ok then SeaNotify(name .. ": lỗi " .. tostring(err)) end
+            if not ok then SeaNotify(name .. ": error " .. tostring(err)) end
         end
         local made = false
         if type(section.CreateActionButton) == "function" then
@@ -7949,7 +7935,7 @@ do
     AddButton(FarmingSection, "Refresh Player", function()
         local old = FindBoxHolder("Select Friend")
         if not old then
-            SeaNotify("Không tìm thấy khung Select Friend để làm mới. Người chơi hiện có: " .. #PlayerNames())
+            SeaNotify("Select Friend box not found to refresh. Current players: " .. #PlayerNames())
             return
         end
         local order = old.LayoutOrder
@@ -8334,7 +8320,7 @@ do
 
         if FrozenDimension() then
             StopTweens()
-            Say("leviFD", "Frozen Dimension đã xuất hiện")
+            Say("leviFD", "Frozen Dimension has appeared")
             task.wait(5)
             return
         end
@@ -8658,13 +8644,13 @@ do
         local inside, cube = heart:FindFirstChild("Inside"), heart:FindFirstChild("Cube")
         if not inside or not cube then return end
         if inside:GetAttribute("Harpooned") then
-            Say("heartDone", "Đã bắn tim Leviathan")
+            Say("heartDone", "Leviathan heart shot")
             task.wait(5)
             return
         end
         local boat = HeartBoat()
         if not boat or not boat:FindFirstChild("VehicleSeat") then
-            Say("heartBoat", "Không thấy thuyền Beast Hunter (chọn chủ thuyền hoặc bật Use Your Boat)")
+            Say("heartBoat", "Beast Hunter boat not found (select the boat owner or turn on Use Your Boat)")
             return
         end
         pcall(S().SetBoatNoclip, boat, true)
@@ -8846,7 +8832,7 @@ do
             local function run()
                 local old = FindBoxHolder(title)
                 if not old then
-                    Say("refresh_" .. title, "Không tìm thấy khung " .. title .. " để làm mới")
+                    Say("refresh_" .. title, "Could not find box " .. title .. " to refresh")
                     return
                 end
                 local order = old.LayoutOrder
@@ -8869,7 +8855,7 @@ do
     local function Button(section, name, fn)
         local function run()
             local ok, err = pcall(fn)
-            if not ok then Say("btn_" .. name, name .. ": lỗi " .. tostring(err)) end
+            if not ok then Say("btn_" .. name, name .. ": error " .. tostring(err)) end
         end
         local made = false
         if type(section.CreateActionButton) == "function" then
@@ -8897,7 +8883,7 @@ do
         Callback = function(on)
             L.f.multi = on == true
             if on and not PhongGU.on.leviAttack then
-                Window:Notify({ Title = "PhongdzHub", Content = "Bật Auto Attack Leviathan nữa nhé.", Duration = 4 })
+                Window:Notify({ Title = "PhongdzHub", Content = "Turn on Auto Attack Leviathan too.", Duration = 4 })
             end
         end,
     })
@@ -8908,7 +8894,6 @@ do
     Ev:CreateToggle({ Name = "Use Click M1 Fruit Leviathan", Default = false, Callback = Set("fruit") })
     Ev:CreateToggle({ Name = "Use Click M1 Skull Guitar Leviathan", Default = false, Callback = Set("skull") })
     Ev:CreateToggle({ Name = "Auto Change Dragonstorm With Kill Leviathan", Default = false, Callback = Set("dsKill") })
-    Ev:CreateLabel({ Name = "   Will Back When over 10km và vũ khí Sea Event dùng chung công tắc ở tab Sea Event" })
 
     local Heart = LeviathanTab:CreateSection("Frozen Heart")
     PlayerBox(Heart, "Select Owner Boat Beast Hunter Shoot Heart", function(o) L.heartOwner = o end)
@@ -9048,7 +9033,7 @@ do
     -- Bật ngoài Sea 3 thì báo và tự tắt công tắc (vxeze: "Only works in Sea 3")
     local function Gate(key, label)
         if InSea3() then return true end
-        Notify(label .. ": chỉ chạy ở Sea 3")
+        Notify(label .. ": only runs in Sea 3")
         VE[key] = false
         task.defer(function() pcall(function() VE.toggles[key]:Set(false) end) end)
         return false
@@ -9194,7 +9179,7 @@ do
         isOn = isOn or function() return VE.craft end
         local npc = FindNpc("Dragon Hunter")
         if not npc then
-            WarnOnce("noDragonHunter", "Không thấy NPC Dragon Hunter")
+            WarnOnce("noDragonHunter", "Dragon Hunter NPC not found")
             task.wait(1)
             return
         end
@@ -9290,7 +9275,7 @@ do
     local function FindStep()
         local S = PhongSea
         if not S then
-            WarnOnce("noSea", "Auto Find cần tab Sea Event (hàm thuyền) nhưng chưa nạp được")
+            WarnOnce("noSea", "Auto Find needs the Sea Event tab (boat functions) but it failed to load")
             task.wait(1)
             return
         end
@@ -9498,7 +9483,7 @@ do
                     if fireproximityprompt then
                         pcall(fireproximityprompt, prompt.ProximityPrompt, 1)
                     else
-                        WarnOnce("noPrompt", "Executor thiếu fireproximityprompt, không kích hoạt được event")
+                        WarnOnce("noPrompt", "Executor lacks fireproximityprompt, cannot trigger the event")
                     end
                     task.wait(3)
                 end
@@ -9595,7 +9580,6 @@ do
                 end
             end,
         })
-        if desc then section:CreateLabel({ Name = "   " .. desc }) end
         VE.toggles[key] = ctl
         return ctl
     end
@@ -9656,7 +9640,7 @@ do
         "auto Start Event and Auto kill golem, Auto Fix Volcano", function()
         if not Gate("event", "Auto Event Prehistoric Island") then return false end
         if not next(VE.lavaWeapons) then
-            Notify("Chưa chọn Select Weapons Fix Lava, sẽ không dùng skill sửa đá lửa")
+            Notify("Select Weapons Fix Lava is not set, the lava fix skill will not be used")
         end
         pcall(SkillApi.EnsureAimHook)
         RunLoop("event", 0.1, EventStep)
@@ -9773,7 +9757,7 @@ do
                 local ok, err = pcall(fn)
                 if not ok then
                     pcall(function()
-                        PhongGU.A_NotifyOnce("fo_" .. key, "[" .. key .. "] lỗi: " .. string.sub(tostring(err), 1, 160), 8)
+                        PhongGU.A_NotifyOnce("fo_" .. key, "[" .. key .. "] error: " .. string.sub(tostring(err), 1, 160), 8)
                     end)
                     warn("[Farming Other] " .. key .. ": " .. tostring(err))
                     task.wait(1)
@@ -9791,7 +9775,7 @@ do
 
     local function Gate(key, label, ids, seaName)
         if InSea(ids) then return true end
-        Notify(label .. ": chỉ chạy ở " .. seaName)
+        Notify(label .. ": only runs in " .. seaName)
         FO.on[key] = false
         task.defer(function() pcall(function() FO.toggles[key]:Set(false) end) end)
         return false
@@ -10241,7 +10225,7 @@ do
         local names = {}
         for n in pairs(FO.mobs) do table.insert(names, n) end
         if #names == 0 then
-            WarnOnce("nomob", "Kill Mob: chưa chọn Select Mob", 10)
+            WarnOnce("nomob", "Kill Mob: Select Mob is not set", 10)
             task.wait(1)
             return
         end
@@ -10394,7 +10378,7 @@ do
             elseif q.BeltName == "Green" then
                 FO.belt = { Name = "Green", Kills = 0, Progress = q.Progress }
             else
-                WarnOnce("dojoEnough", "That's enough training for today... Come back tomorrow and we can continue. Hoặc đai này chưa hỗ trợ.", 15)
+                WarnOnce("dojoEnough", "That's enough training for today... Come back tomorrow and we can continue. Or this belt is not supported.", 15)
                 task.wait(5)
             end
             return
@@ -10405,7 +10389,7 @@ do
             if belt.Kills >= 20 then DojoDone() return end
             local okLv, level = pcall(function() return lp.Data.Level.Value end)
             local quest = okLv and GetBestQuest(level) or nil
-            if not quest then WarnOnce("dojoNoQuest", "Dojo White: không tìm được quest hợp level", 10) task.wait(1) return end
+            if not quest then WarnOnce("dojoNoQuest", "Dojo White: no quest found for your level", 10) task.wait(1) return end
             if not HasQuest() then
                 local npcPos = typeof(quest.Pos) == "CFrame" and quest.Pos.Position or quest.Pos
                 if Dist(npcPos) > 8 then
@@ -10516,7 +10500,6 @@ do
                 end
             end,
         })
-        if desc then section:CreateLabel({ Name = "   " .. desc }) end
         FO.toggles[key] = ctl
         return ctl
     end
@@ -10527,13 +10510,12 @@ do
             Name = name, Default = false,
             Callback = function(on) FO[field] = on == true end,
         })
-        if desc then section:CreateLabel({ Name = "   " .. desc }) end
     end
 
     local function AddButton(section, name, callback)
         local function run()
             local ok, err = pcall(callback)
-            if not ok then Notify(name .. ": lỗi " .. tostring(err)) end
+            if not ok then Notify(name .. ": error " .. tostring(err)) end
         end
         local made = false
         if type(section.CreateActionButton) == "function" then
@@ -10546,7 +10528,7 @@ do
 
     local function AddMulti(section, name, options, onChange)
         if #options == 0 then
-            section:CreateLabel({ Name = "   " .. name .. ": (chưa có dữ liệu ở Sea này)" })
+            section:CreateLabel({ Name = "   " .. name .. ": (no data in this Sea)" })
             return
         end
         if type(section.CreateMultiSelectionBox) == "function" then
@@ -10602,16 +10584,16 @@ do
     -- ----- Quest Dragon -----
     local DragonSection = FarmOtherTab:CreateSection("Quest Dragon")
     AddToggle(DragonSection, "dojo", "Auto Quest Dojo Trainer",
-        "đai White/Yellow/Purple/Green/Red, cần Sea 3. Yellow, Green, Red tự mua thuyền ở Tiki Outpost", function()
+        "White/Yellow/Purple/Green/Red belts, needs Sea 3. Yellow, Green, Red buy a boat at Tiki Outpost automatically", function()
         if not Gate("dojo", "Auto Quest Dojo Trainer", SEA3_IDS, "Sea 3") then return false end
         FO.belt = nil
         pcall(SkillApi.EnsureAimHook)
         RunLoop("dojo", 0.05, DojoStep)
     end)
-    AddToggle(DragonSection, "hunter", "Auto Quest Dragon Hunter", "nhận quest Dragon Hunter và làm tới khi xong, cần Sea 3", function()
+    AddToggle(DragonSection, "hunter", "Auto Quest Dragon Hunter", "takes the Dragon Hunter quest and does it to the end, needs Sea 3", function()
         if not Gate("hunter", "Auto Quest Dragon Hunter", SEA3_IDS, "Sea 3") then return false end
         if not (PhongVolcano and PhongVolcano.DragonHunterStep) then
-            Notify("Thiếu hàm Dragon Hunter của tab Volcano Event")
+            Notify("Dragon Hunter function from the Volcano Event tab is missing")
             TurnOff("hunter")
             return false
         end
@@ -10688,7 +10670,7 @@ do
     AddButton(BossSection, "Refresh Boss", function()
         local old = FindBoxHolder("Select Boss")
         if not old then
-            Notify("Không tìm thấy khung Select Boss để làm mới. Boss hiện có: " .. #TableBoss())
+            Notify("Select Boss box not found to refresh. Current bosses: " .. #TableBoss())
             return
         end
         local order = old.LayoutOrder
@@ -10793,7 +10775,7 @@ do
             else
                 local choice = SeaApi.SE and SeaApi.SE.boat
                 if not choice then
-                    GU.A_NotifyOnce("kitsuneBoat", "Chọn thuyền ở Sea Event > Select Boat trước đã.", 8)
+                    GU.A_NotifyOnce("kitsuneBoat", "Select a boat in Sea Event > Select Boat first.", 8)
                     return
                 end
                 pcall(function()
@@ -10896,7 +10878,7 @@ do
         Default = false,
         Callback = function(on)
             if on then
-                Window:Notify({ Title = "PhongdzHub", Content = "Bật sau khi Status hiện Full Moon.", Duration = 5 })
+                Window:Notify({ Title = "PhongdzHub", Content = "Turn on after Status shows Full Moon.", Duration = 5 })
             end
             spawnFlag(on)
         end,
@@ -11167,7 +11149,7 @@ do
         if not renderConn then
             renderConn = RunService.RenderStepped:Connect(function()
                 local ok, err = pcall(Render)
-                if not ok and not warned then warned = true EspNotify("ESP lỗi: " .. tostring(err)) end
+                if not ok and not warned then warned = true EspNotify("ESP error: " .. tostring(err)) end
             end)
         end
         if not scanRunning then
@@ -11193,7 +11175,7 @@ do
 
     local function SetEsp(kind, on)
         if on and not hasDrawing then
-            if not warned then warned = true EspNotify("Executor không có Drawing API, ESP không hoạt động.") end
+            if not warned then warned = true EspNotify("Executor has no Drawing API, ESP does not work.") end
             return
         end
         ESP[kind] = on == true
@@ -11325,7 +11307,7 @@ do
             end
             ST.notiHooked = true
         end)
-        if not ok then Notify("Remove Notifications: không móc được module Notification (" .. string.sub(tostring(err), 1, 80) .. ")") end
+        if not ok then Notify("Remove Notifications: could not hook the Notification module (" .. string.sub(tostring(err), 1, 80) .. ")") end
     end
 
     -- ---------- Auto rejoin Disconnect ----------
@@ -11510,7 +11492,7 @@ do
         if fastRunning then return end
         if not CombatFW and not fastWarned then
             fastWarned = true
-            Notify("Fast Attack: không lấy được CombatFramework, executor cần hỗ trợ getupvalues")
+            Notify("Fast Attack: could not get CombatFramework, executor needs getupvalues support")
         end
         fastRunning = true
         task.spawn(function()
@@ -11567,14 +11549,12 @@ do
             end
         end,
     })
-    Section:CreateLabel({ Name = "   tắt công tắc không khôi phục lại đồ hoạ, như bản gốc" })
 
     Section:CreateSelectionBox({
         Name = "Toggle GUI Key", Options = KEY_ORDER, Default = "LeftControl",
         Placeholder = "Toggle GUI Key", Height = 150,
         Callback = function(o) if o and KEYS[o] then ST.guiKey = KEYS[o] end end,
     })
-    Section:CreateLabel({ Name = "   bấm phím này để ẩn / hiện bảng hub" })
 
     -- Section "Config": khoá lưu của công tắc đầu phải khớp PhongSave.AutoKey() ("Setting/Config/Load Saved Toggles on Start")
     local ConfigSection = SettingTab:CreateSection("Config")
@@ -11582,7 +11562,6 @@ do
         Name = "Load Saved Toggles on Start", Default = PhongSave.AutoRestore(),
         Callback = function() end,
     })
-    ConfigSection:CreateLabel({ Name = "   bật: mở hub lên là tự bật lại các công tắc đã lưu. Slider và hộp chọn luôn được nạp lại" })
     -- Auto Load Script (banana 21412-21420, 21556-21570): tự chạy lại PhongdzHub sau mỗi lần teleport / hop server.
     -- Link hub cố định (HUB_URL), không còn ô nhập nguồn. Mặc định BẬT: hub móc sự kiện teleport ngay khi dựng xong.
     -- queue_on_teleport được gọi mỗi lần bắt đầu teleport (TeleportState.Started) nên mỗi lần hop chỉ có một bản được xếp hàng.
@@ -11614,7 +11593,7 @@ do
             AL.on = on == true
             if not AL.on then return end
             if not queueFn then
-                Notify("Auto Load Script: executor không có queue_on_teleport")
+                Notify("Auto Load Script: executor has no queue_on_teleport")
                 task.defer(function() pcall(function() autoLoadToggle:Set(false) end) end)
                 return
             end
@@ -11625,19 +11604,15 @@ do
     if queueFn then
         HookTeleport()
     else
-        task.defer(function() Notify("Auto Load Script: executor không có queue_on_teleport") end)
+        task.defer(function() Notify("Auto Load Script: executor has no queue_on_teleport") end)
     end
-    ConfigSection:CreateLabel({ Name = "   luôn tự chạy lại PhongdzHub sau khi teleport / hop server (link cố định). Tắt công tắc chỉ dừng các lần sau" })
     ConfigSection:CreateButton({
         Name = "Reset Saved Config",
         Callback = function()
             PhongSave.Reset()
-            Notify("Đã xoá cài đặt đã lưu. Mở lại hub để về mặc định")
+            Notify("Saved settings deleted. Reopen the hub to return to defaults")
         end,
     })
-    ConfigSection:CreateLabel({ Name = PhongSave.CanSave()
-        and ("   lưu tự động tại " .. PhongSave.File())
-        or "   executor không có writefile/readfile nên không lưu được" })
 
     local FastSection = SettingTab:CreateSection("Fast Attack")
 
@@ -11648,7 +11623,6 @@ do
             if ST.fast or ST.super then StartFast() end
         end,
     })
-    FastSection:CreateLabel({ Name = "   Banana Cat historical Fast Attack" })
 
     FastSection:CreateToggle({
         Name = "Super Fast Attack", Default = false,
@@ -11661,7 +11635,6 @@ do
             end
         end,
     })
-    FastSection:CreateLabel({ Name = "   Banana Cat historical Super Fast Attack, tự bật luôn Fast Attack" })
 end
 
 -- =====================================================
@@ -12224,7 +12197,7 @@ do
                 elseif not HasItem("God's Chalice") then
                     local elite = DetectElite()
                     if elite then RunElite(elite, on) return true end
-                    Notify("Đang chờ Elite Hunter (cần God's Chalice để đổi Sweet Chalice)")
+                    Notify("Waiting for Elite Hunter (needs God's Chalice to trade for Sweet Chalice)")
                     task.wait(5)
                     return true
                 end
@@ -12340,7 +12313,7 @@ do
                 for _, name in ipairs(ORDER) do
                     local ok, res = pcall(Task[name])
                     if not ok then
-                        if not warned[name] then warned[name] = true Notify("Stack Farm (" .. name .. ") lỗi: " .. tostring(res)) end
+                        if not warned[name] then warned[name] = true Notify("Stack Farm (" .. name .. ") error: " .. tostring(res)) end
                     elseif res then
                         acted = true
                         break
@@ -12392,7 +12365,7 @@ do
         if AnyOn() then task.spawn(StackLoop) end
     end
     local function NeedAttack(key, label)
-        if not ST[key] then Notify("Bật " .. label .. " trước") end
+        if not ST[key] then Notify("Turn on " .. label .. " first") end
     end
 
     -- Dough King: có Sweet Chalice thì spam CakePrinceSpawner (7939-7945)
@@ -12410,7 +12383,6 @@ do
     -- ---------- UI ----------
     local function AddToggle(section, name, desc, key, extra)
         local ctl = section:CreateToggle({ Name = name, Default = false, Callback = function(on) Set(key, on, extra and function() extra(on) end) end })
-        if desc then section:CreateLabel({ Name = "   " .. desc }) end
         return ctl
     end
 
@@ -13051,7 +13023,7 @@ do
                 if b and b.DisplayName then table.insert(CardNames, StripFont(b.DisplayName)) end
             end
         else
-            WarnOnce("noBuffs", "Không đọc được DungeonShared.ExplorerBuffs, Select Card Priority sẽ trống.")
+            WarnOnce("noBuffs", "Could not read DungeonShared.ExplorerBuffs, Select Card Priority will be empty.")
         end
     end
     local function IsSkillCooldown(key)
@@ -13130,7 +13102,7 @@ do
                         shoot:FireServer(r.Position, { r })
                     end
                 else
-                    WarnOnce("noGunUpvalue", "Executor không hỗ trợ getupvalues/debug.setupvalue nên không bắn M1 súng được.")
+                    WarnOnce("noGunUpvalue", "Executor does not support getupvalues/debug.setupvalue so gun M1 cannot fire.")
                     return
                 end
                 local cd = gun:FindFirstChild("Cooldown")
@@ -13229,12 +13201,11 @@ do
     -- =====================================================
     local function AddToggle(section, name, desc, callback)
         section:CreateToggle({ Name = name, Desc = desc, Default = false, Callback = callback })
-        if desc then section:CreateLabel({ Name = "   " .. desc }) end
     end
     local function AddButton(section, name, callback)
         local function run()
             local ok, err = pcall(callback)
-            if not ok then Notify(name .. ": lỗi " .. tostring(err)) end
+            if not ok then Notify(name .. ": error " .. tostring(err)) end
         end
         local made = false
         if type(section.CreateActionButton) == "function" then
@@ -13271,7 +13242,7 @@ do
     local function RebuildBox(className, title, build)
         local old = FindBoxHolder(className, title)
         if not old then
-            Notify("Không tìm thấy khung " .. title .. " để làm mới.")
+            Notify("Could not find box " .. title .. " to refresh.")
             return
         end
         local order = old.LayoutOrder
@@ -13343,7 +13314,7 @@ do
         end)
         if #raidList == 0 then
             raidList = { "Flame", "Ice", "Quake", "Light", "Dark", "Spider", "Rumble", "Magma", "Buddha", "Sand", "Phoenix", "Dough" }
-            WarnOnce("noRaids", "Không đọc được ReplicatedStorage.Raids, dùng danh sách raid mặc định.")
+            WarnOnce("noRaids", "Could not read ReplicatedStorage.Raids, using the default raid list.")
         end
         RaidsSection:CreateSelectionBox({
             Name = "Select Raid", Options = raidList, Placeholder = "Select Raid", Height = 150,
@@ -13474,7 +13445,7 @@ do
                     warn("[Get Items] " .. key .. ": " .. tostring(err))
                     -- Hiện lỗi lên màn hình (trước đây chỉ ghi console F9 nên công tắc trông như "đứng im không phản ứng")
                     if GU.A_NotifyOnce then
-                        pcall(GU.A_NotifyOnce, "err_" .. key, "[" .. key .. "] lỗi: " .. string.sub(tostring(err), 1, 160), 8)
+                        pcall(GU.A_NotifyOnce, "err_" .. key, "[" .. key .. "] error: " .. string.sub(tostring(err), 1, 160), 8)
                     end
                 end
                 task.wait(interval)
@@ -14161,13 +14132,13 @@ function GU.B_QuestGood3()
                 local r1 = CommF:InvokeServer("CDKQuest", "BoatQuest", npc, "Check")
                 task.wait(0.5)
                 local r2 = CommF:InvokeServer("CDKQuest", "BoatQuest", npc)
-                GU.A_NotifyOnce("cdkBoat" .. i, "CDK Docks Legend điểm " .. i .. ": dealer=" .. npc.Name
+                GU.A_NotifyOnce("cdkBoat" .. i, "CDK Docks Legend point " .. i .. ": dealer=" .. npc.Name
                     .. " Check=" .. tostring(r1) .. " Quest=" .. tostring(r2), 8)
             else
-                GU.A_NotifyOnce("cdkBoatNone" .. i, "CDK Docks Legend: không thấy NPC Boat Dealer gần điểm " .. i, 8)
+                GU.A_NotifyOnce("cdkBoatNone" .. i, "CDK Docks Legend: no Boat Dealer NPC near point " .. i, 8)
             end
         else
-            GU.A_NotifyOnce("cdkBoatFar", "CDK Docks Legend: chưa tới được điểm " .. i .. ", thử lại", 8)
+            GU.A_NotifyOnce("cdkBoatFar", "CDK Docks Legend: could not reach point " .. i .. ", retrying", 8)
         end
         task.wait(1)
     end
@@ -14362,7 +14333,7 @@ end
 function GU.A_CdkDoor()
     local reply = CommF:InvokeServer("CDKQuest", "OpenDoor")
     if tostring(reply) == "opened" then return true end
-    GU.A_NotifyOnce("cdkDoor", "CDK: cửa hầm chưa mở (OpenDoor -> " .. tostring(reply) .. "), đang mở", 10)
+    GU.A_NotifyOnce("cdkDoor", "CDK: crypt door not open (OpenDoor -> " .. tostring(reply) .. "), opening", 10)
     task.wait(0.7)
     CommF:InvokeServer("CDKQuest", "OpenDoor")
     task.wait(0.3)
@@ -14420,14 +14391,14 @@ function GU.CdkStep()
     local stillOn = function() return GU.on.cdk end
     -- Từ vxeze (28193-28203): đã có Cursed Dual Katana thì dừng và tắt công tắc
     if GU.HasItem("Cursed Dual Katana") then
-        GU.A_NotifyOnce("cdkOwned", "Auto CDK: mày đã có Cursed Dual Katana", 10)
+        GU.A_NotifyOnce("cdkOwned", "Auto CDK: you already own Cursed Dual Katana", 10)
         GU.on.cdk = false
         pcall(function() GU.cdkToggle:Set(false) end)
         return
     end
     -- Từ vxeze (28340-28343): chỉ chạy ở Sea 3
     if not table.find({ 7449423635, 100117331123089 }, game.PlaceId) then
-        GU.A_NotifyOnce("cdkSea", "Auto CDK: chỉ chạy ở Sea 3", 10)
+        GU.A_NotifyOnce("cdkSea", "Auto CDK: only runs in Sea 3", 10)
         GU.on.cdk = false
         pcall(function() GU.cdkToggle:Set(false) end)
         return
@@ -14452,7 +14423,7 @@ function GU.CdkStep()
     local prog = CommF:InvokeServer("CDKQuest", "Progress", "Good")
     if type(prog) ~= "table" then
         -- Khác banana: banana ném lỗi "attempt to index" ở đây rồi pcall nuốt, nên không bao giờ biết vì sao đứng yên
-        GU.A_NotifyOnce("cdkProgress", "CDK: server trả tiến độ quest không hợp lệ (" .. typeof(prog) .. "), đang thử lại", 10)
+        GU.A_NotifyOnce("cdkProgress", "CDK: server returned invalid quest progress (" .. typeof(prog) .. "), retrying", 10)
         task.wait(2)
         return
     end
@@ -14479,7 +14450,7 @@ function GU.CdkStep()
                 BnnToTarget(ped.CFrame)
             end
         else
-            GU.A_NotifyOnce("cdkTurtle", "CDK: chưa thấy bệ đá ở Turtle Island (Map.Turtle.Cursed.Pedestal), cần đứng ở Sea 3", 10)
+            GU.A_NotifyOnce("cdkTurtle", "CDK: pedestal not found at Turtle Island (Map.Turtle.Cursed.Pedestal), you need to be in Sea 3", 10)
         end
     end
     local dlg = lp.PlayerGui:FindFirstChild("Main") and lp.PlayerGui.Main:FindFirstChild("Dialogue")
@@ -14492,7 +14463,7 @@ function GU.CdkStep()
         local cursed = GetCursed()
         local p3 = cursed and cursed:FindFirstChild("Pedestal3")
         if not p3 or not cursed:FindFirstChild("PlacedGem") then
-            GU.A_NotifyOnce("cdkTurtle", "CDK: chưa thấy Pedestal3 ở Turtle Island, cần đứng ở Sea 3", 10)
+            GU.A_NotifyOnce("cdkTurtle", "CDK: Pedestal3 not found at Turtle Island, you need to be in Sea 3", 10)
             task.wait(2)
             return
         end
@@ -14517,7 +14488,7 @@ function GU.CdkStep()
     do
         local g, e = tonumber(good), tonumber(evil)
         if g and e and g >= 3 and e >= 3 and not pedestal and not (good == 4 and evil == 4) then
-            GU.A_NotifyOnce("cdkLast", "CDK: Good=" .. tostring(good) .. " Evil=" .. tostring(evil) .. ", làm nhiệm vụ cuối (Boss)", 10)
+            GU.A_NotifyOnce("cdkLast", "CDK: Good=" .. tostring(good) .. " Evil=" .. tostring(evil) .. ", doing the last quest (Boss)", 10)
             GU.B_LastQuest()
             return
         end
@@ -14534,7 +14505,7 @@ function GU.CdkStep()
     elseif Below(evil) then side = "Evil"
     else side = (good ~= 4 and good ~= -2) and "Good" or "Evil" end
     local value = side == "Good" and good or evil
-    GU.A_NotifyOnce("cdkBranch", "CDK nhánh " .. side .. ": giá trị " .. tostring(value)
+    GU.A_NotifyOnce("cdkBranch", "CDK branch " .. side .. ": value " .. tostring(value)
         .. " Finished=" .. tostring(prog.Finished), 10)
 
     -- Trial chỉ chạy khi cửa hầm đã mở (xem GU.A_CdkDoor)
@@ -15550,7 +15521,6 @@ function GU.UpgradeGunStep() GU.D_AutoUpgrade("Gun") end
     -- =====================================================
     local function AddToggle(section, name, desc, callback)
         local ctl = section:CreateToggle({ Name = name, Desc = desc, Default = false, Callback = callback })
-        if desc then section:CreateLabel({ Name = "   " .. desc }) end
         return ctl
     end
     local function Run(key, interval, step)
@@ -15611,7 +15581,7 @@ function GU.UpgradeGunStep() GU.D_AutoUpgrade("Gun") end
         "u need have 3 haki legendary, it will auto chest, kill Elite Hunter Find Chalice, Summon And Kill Rip Indra",
         Run("yoru", 0.1, GU.YoruStep))
     AddToggle(GetItemsSection, "Auto Yoru Mini (Hop Server)",
-        "Hop sau 20 chest (hub chưa có ô chỉnh số chest như tab Farming Other của banana)",
+        "Hop after 20 chests (the hub has no chest-count box like banana Farming Other tab)",
         function(on) GU.on.yoruHop = on == true end)
 
     local MasteryWeaponSection = GetItemsTab:CreateSection("Mastery Weapon")
@@ -15862,7 +15832,7 @@ do
         local ver = R.CheckRace()
         Status("Race: " .. tostring(lp.Data.Race.Value) .. ver)
         if ver == " V3" then
-            Say("v3done", "Đã V3")
+            Say("v3done", "V3 done")
             task.wait(5)
             return
         end
@@ -15873,7 +15843,7 @@ do
 
         if ver == " V1" then
             if lp.Data.Beli.Value < 500000 then
-                Say("beli500", "Cần >= 500k Beli")
+                Say("beli500", "Need >= 500k Beli")
                 task.wait(5)
                 return
             end
@@ -15896,7 +15866,7 @@ do
                     CommF:InvokeServer("Alchemist", "3")
                 end
             else
-                Say("bartilo", "V1 cần xong quest Bartilo trước (hub chưa tự làm bước này)")
+                Say("bartilo", "V1 needs the Bartilo quest done first (the hub does not do this step yet)")
                 task.wait(5)
             end
             return
@@ -15911,7 +15881,7 @@ do
             CommF:InvokeServer("Wenlocktoad", "3")
             return
         elseif w == -1 then
-            Say("beli2m", "Cần >= 2m Beli")
+            Say("beli2m", "Need >= 2m Beli")
             task.wait(5)
             return
         end
@@ -15930,7 +15900,7 @@ do
                 GU.Kill(boss, still, false)
                 if not table.find(R.humanKilled, name) then table.insert(R.humanKilled, name) end
             else
-                Say("humanboss", "Đang chờ boss Human spawn")
+                Say("humanboss", "Waiting for the Human boss to spawn")
                 task.wait(5)
             end
         elseif key == "Mink V2" then
@@ -15978,18 +15948,18 @@ do
     function R.UpgradeDraco()
         local still = On("v2v3Draco")
         if lp.Data.Race.Value ~= "Draco" then
-            Say("dracoRace", "Đổi sang tộc Draco đã")
+            Say("dracoRace", "Switch to the Draco race first")
             task.wait(5)
             return
         end
         if GU.A_HasTool("Primordial Reign") then
-            Say("dracoDone", "Draco đã xong V3")
+            Say("dracoDone", "Draco V3 is done")
             task.wait(5)
             return
         end
         local wizard = GU.FindNpc("Dragon Wizard")
         if not wizard then
-            Status("Draco: chưa thấy Dragon Wizard")
+            Status("Draco: Dragon Wizard not found")
             task.wait(1)
             return
         end
@@ -16205,7 +16175,7 @@ do
                     if npc then BnnToTarget(npc.HumanoidRootPart.CFrame) end
                 end
             else
-                Say("noPrehistoric", "Chưa có Prehistoric Island")
+                Say("noPrehistoric", "No Prehistoric Island yet")
                 task.wait(5)
             end
         end
@@ -16241,7 +16211,7 @@ do
         local still = On("getCyborg")
         local cy = R.cy
         if CommF:InvokeServer("CyborgTrainer", "Check") == 2 then
-            Say("cyDone", "Đã có Cyborg, tự tắt")
+            Say("cyDone", "Cyborg owned, turning off")
             if R.cyborgToggle then pcall(function() R.cyborgToggle:Set(false) end) end
             return
         end
@@ -16313,7 +16283,7 @@ do
         end
         if lp.Data.Race.Value == "Ghoul" or CommF:InvokeServer("Ectoplasm", "BuyCheck", 4, true) == 2
             or CommF:InvokeServer("Ectoplasm", "Change", 4, true) == 1 then
-            Say("ghoulDone", "Đã có Ghoul, tự tắt")
+            Say("ghoulDone", "Ghoul owned, turning off")
             if R.ghoulToggle then pcall(function() R.ghoulToggle:Set(false) end) end
             return
         end
@@ -16335,7 +16305,7 @@ do
                 task.wait(5)
             else
                 if R.hopGhoul then GU.Hop() end
-                Say("captain", "Đang chờ Cursed Captain spawn")
+                Say("captain", "Waiting for the Cursed Captain to spawn")
                 task.wait(5)
             end
         end
@@ -16375,7 +16345,7 @@ task.spawn(function()
     local ok, n = pcall(PhongSave.Restore)
     if ok and n and n > 0 then
         pcall(function()
-            Window:Notify({ Title = "PhongdzHub", Content = "Đã nạp lại " .. n .. " công tắc đã lưu", Duration = 4 })
+            Window:Notify({ Title = "PhongdzHub", Content = "Restored " .. n .. " saved toggles", Duration = 4 })
         end)
     end
 end)
