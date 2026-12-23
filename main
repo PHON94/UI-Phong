@@ -59,13 +59,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-  OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {2, 1, 2, 2, 2, 2},
-    TabBatchDelay       = 10,
-    TabRevealStagger    = 10,
 })
 
 -- =====================================================
@@ -414,22 +407,60 @@ local function TrackedQuestText()
     return nil
 end
 
--- Tiến độ quest đọc từ khung đang theo dõi, ví dụ "Defeat 8 Bandits (3/8)" → 3, 8
+-- TIẾN ĐỘ QUEST — logic của đoạn code theo dõi quest do chủ hub gửi (chạy ổn ngoài hub):
+--   * quét MỌI TextLabel trong PlayerGui, không phụ thuộc tên khung (TrackedQuestFrame không phải lúc nào cũng có)
+--   * chỉ nhận nhãn đang HIỆN THẬT (mọi GuiObject cha Visible, ScreenGui cha Enabled)
+--   * chỉ nhận nhãn có chữ "defeat" (hoặc "ánh bại") kèm "a/b", ví dụ "Defeat 8 Bandits (3/8)" → 3, 8
+--   * nhớ nhãn đã thấy (cache) cho nhẹ; nhãn mất hoặc bị ẩn thì quét lại từ đầu
+-- QuestWatch.ever = đã từng thấy nhãn tiến độ: từ đó trở đi "không thấy nhãn" nghĩa là bảng quest đã đóng / hết quest
+-- (đúng như watcher gốc báo "Bảng quest đã đóng"), không còn dựa vào dữ liệu GuideModule dễ bị "dính".
+local QuestWatch = { label = nil, ever = false, cur = nil, need = nil }
+
+local function QuestLabelShown(obj)
+    local gui = lp:FindFirstChild("PlayerGui")
+    while obj and obj ~= gui do
+        if obj:IsA("GuiObject") and not obj.Visible then return false end
+        if obj:IsA("ScreenGui") and not obj.Enabled then return false end
+        obj = obj.Parent
+    end
+    return true
+end
+
+local function QuestLabelParse(label)
+    local text = (label.Text or ""):gsub("<[^>]+>", "")
+    if not (text:lower():find("defeat", 1, true) or text:find("ánh bại", 1, true)) then return nil end
+    local a, b = text:match("(%d+)%s*/%s*(%d+)")
+    if a then return tonumber(a), tonumber(b) end
+    return nil
+end
+
 local function TrackedQuestProgress()
     local ok, cur, need = pcall(function()
-        local tracked = lp.PlayerGui:FindFirstChild("TrackedQuestFrame")
-        if not tracked then return nil end
-        local text = ""
-        for _, d in ipairs(tracked:GetDescendants()) do
-            if d:IsA("TextLabel") then text = text .. " " .. d.Text end
+        local gui = lp:FindFirstChild("PlayerGui")
+        if not gui then return nil end
+        local cached = QuestWatch.label
+        if cached and cached:IsDescendantOf(gui) and QuestLabelShown(cached) then
+            local a, b = QuestLabelParse(cached)
+            if a then return a, b end
         end
-        text = text:gsub("<[^>]+>", "")
-        local x, y = text:match("%((%d+)%s*/%s*(%d+)%)")
-        if not x then x, y = text:match("(%d+)%s*/%s*(%d+)") end
-        if x then return tonumber(x), tonumber(y) end
+        QuestWatch.label = nil
+        for _, obj in ipairs(gui:GetDescendants()) do
+            if obj:IsA("TextLabel") and QuestLabelShown(obj) then
+                local a, b = QuestLabelParse(obj)
+                if a then
+                    QuestWatch.label = obj
+                    return a, b
+                end
+            end
+        end
         return nil
     end)
-    if ok then return cur, need end
+    if ok and cur then
+        QuestWatch.ever = true
+        QuestWatch.cur, QuestWatch.need = cur, need
+        return cur, need
+    end
+    QuestWatch.cur, QuestWatch.need = nil, nil
     return nil
 end
 
@@ -438,7 +469,8 @@ end
 --   T = khung TrackedQuestFrame có chữ (GetQuestText trong TakeQuestLevel của file Level Farm)
 --   U = Main.Quest.Visible (bnn bản cũ)
 -- Quyết định "đang có quest":
---   1) đọc được tiến độ "a/b" từ khung theo dõi → còn quest khi a < b (đủ số lượng là xong)
+--   1) đọc được tiến độ "a/b" bằng QuestWatch (quét PlayerGui) → còn quest khi a < b (đủ số lượng là xong)
+--   1b) từng thấy nhãn tiến độ mà giờ không còn → hết quest
 --   2) có GuideModule hoặc khung theo dõi       → còn quest nếu G hoặc T còn báo
 --   3) không đọc được gì                        → dùng GUI cũ U
 -- Lưu ý: hai file không có cách độc lập nào để biết chắc quest xong, nên vòng Farm Level còn có lớp
@@ -470,6 +502,8 @@ local function QuestSnapshot()
     local has
     if cur and need then
         has = cur < need
+    elseif QuestWatch.ever then
+        has = false -- từng thấy nhãn tiến độ, giờ không còn = bảng quest đã đóng (như watcher gốc)
     elseif hasFrame or GuideModule then
         has = g or t
     else
@@ -2164,7 +2198,7 @@ local AutoClickLabel -- tạo ở section "Setting Farm" phía dưới (giữ th
 -- =====================================================
 local BringMobEnabled = false
 local BringMobCount   = 2
-local BringState      = { mob = nil, point = nil, cooling = false, resetQueued = false, held = {}, watching = {}, raid = { mob = nil, spot = nil, last = 0 } }
+local BringState      = { mob = nil, point = nil, cooling = false, resetQueued = false, held = {}, watching = {}, raid = { mob = nil, spot = nil, last = 0 }, lock = true }
 
 local function CleanMobName(s)
     if type(s) ~= "string" then return nil end
@@ -2253,12 +2287,19 @@ local function DeleteIgnoredMob()
 end
 
 -- DropGhostMob của vxeze (line 8289): trả mob về chỗ cũ, gắn "Ignored", quên mục tiêu nếu đó là mục tiêu gom
+-- Thả mob khỏi cụm giữ: bỏ khoá Anchored (nếu đang khoá) rồi xoá khỏi danh sách held
+BringState.release = function(m)
+    BringState.held[m] = nil
+    local hrp = m and m.Parent and m:FindFirstChild("HumanoidRootPart")
+    if hrp and hrp.Anchored then hrp.Anchored = false end
+end
+
 BringState.drop = function(m)
     local hrp = m and m:FindFirstChild("HumanoidRootPart")
     if not hrp then return end
+    BringState.release(m)
     hrp.CFrame = m.WorldPivot
     if not m:FindFirstChild("Ignored") then Instance.new("IntValue", m).Name = "Ignored" end
-    BringState.held[m] = nil
     BringState.watching[m] = nil
     if m == BringState.mob then BringState.mob, BringState.point = nil, nil end
     task.wait(0.3)
@@ -2300,7 +2341,7 @@ local function BringMob(target)
         BringState.mob = target
         local part = DetectPartMobBring(target.Name, target)
         BringState.point = part and part.CFrame or tHrp.CFrame
-        BringState.held = {}
+        for k in pairs(BringState.held) do BringState.release(k) end
         DeleteIgnoredMob()
     end
 
@@ -2424,26 +2465,33 @@ end
 
 -- GIỮ MOB KHÔNG BỊ VĂNG: đánh bằng M1 trái ác quỷ (đạn / vụ nổ) đẩy mob đã gom đi rất xa, vì client đang
 -- điều khiển vật lý của mob. Mỗi khung hình: xoá vận tốc của mob đã gom; mob trôi khỏi điểm gom quá 6 studs
--- thì kéo về lại. Mob chết, bị cờ Ignored hoặc bị trả về thì thả ra. Tắt Bring Mob thì thả hết.
+-- thì kéo về lại. Khi bật Lock Mob In Place thì khoá cứng (Anchored) tại điểm gom. Mob chết, bị cờ Ignored hoặc bị trả về
+-- thì thả ra (bỏ Anchored). Tắt Bring Mob thì thả hết.
 do
     local lastNoclip = 0
     game:GetService("RunService").Heartbeat:Connect(function()
         local held = BringState.held
         if not BringMobEnabled then
-            if next(held) then BringState.held = {} end
+            for m in pairs(held) do BringState.release(m) end
             return
         end
         local doNoclip = tick() - lastNoclip > 0.5
         if doNoclip then lastNoclip = tick() end
+        local lock = BringState.lock
         for m, cf in pairs(held) do
             local hrp = m.Parent and m:FindFirstChild("HumanoidRootPart")
             if not hrp or not BringIsAlive(m) or m:FindFirstChild("Ignored") then
-                held[m] = nil
+                BringState.release(m)
             else
                 hrp.AssemblyLinearVelocity  = Vector3.zero
                 hrp.AssemblyAngularVelocity = Vector3.zero
-                if (hrp.Position - cf.Position).Magnitude > 6 then
-                    hrp.CFrame = cf
+                if lock then
+                    -- KHOÁ CỨNG: ghim đúng vị trí đã gom và Anchored, mob đứng im, không chạy, không bị đẩy
+                    if (hrp.Position - cf.Position).Magnitude > 0.5 then hrp.CFrame = cf end
+                    if not hrp.Anchored then hrp.Anchored = true end
+                else
+                    if hrp.Anchored then hrp.Anchored = false end
+                    if (hrp.Position - cf.Position).Magnitude > 6 then hrp.CFrame = cf end
                 end
                 if doNoclip then pcall(SizePart, m) end
             end
@@ -3406,6 +3454,15 @@ do
                 Content = BringMobEnabled and "Bring Mob ON" or "Bring Mob OFF",
                 Duration = 2,
             })
+        end,
+    })
+
+    -- Khoá cứng mob đã gom tại điểm gom (Anchored). Mặc định BẬT (BringState.lock = true từ đầu).
+    SFSection:CreateToggle({
+        Name     = "Lock Mob In Place",
+        Default  = true,
+        Callback = function(enabled)
+            BringState.lock = enabled == true
         end,
     })
 
