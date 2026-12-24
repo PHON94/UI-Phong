@@ -4,6 +4,8 @@
 // @version      1.2.1
 // @description  Floating Script Login panel for UGPhone
 // @author       Cloud Manager
+// @updateURL    https://raw.githubusercontent.com/PHON94/UI-Phong/refs/heads/main/CloudManager-Firefox-v1.2.1.user.js
+// @downloadURL  https://raw.githubusercontent.com/PHON94/UI-Phong/refs/heads/main/CloudManager-Firefox-v1.2.1.user.js
 // @match        https://ugphone.com/*
 // @match        https://www.ugphone.com/*
 // @run-at       document-idle
