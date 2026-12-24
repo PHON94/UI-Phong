@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cloud Manager
 // @namespace    https://www.ugphone.com/
-// @version      1.2.2
+// @version      1.2.3
 // @description  Glass floating Script Login panel for UGPhone
 // @author       Cloud Manager
 // @updateURL    https://raw.githubusercontent.com/PHON94/UI-Phong/refs/heads/main/CloudManager-Firefox-v1.2.1.user.js
@@ -48,15 +48,23 @@
         font: 800 19px/1 system-ui,-apple-system,"Segoe UI",sans-serif;
         -webkit-tap-highlight-color: transparent; touch-action: none; user-select: none;
         -webkit-user-select: none; cursor: grab;
-        transition: box-shadow .2s ease, border-color .2s ease, transform .2s ease;
+        transition: box-shadow .22s ease, border-color .22s ease, transform .22s ease;
+        animation: cm-launcher-glow 4.8s ease-in-out infinite;
       }
       .launcher::before {
         content: ""; position: absolute; inset: 1px; z-index: -1; border-radius: inherit;
         background: linear-gradient(135deg,rgba(255,255,255,.42),transparent 42%,rgba(255,255,255,.07));
         pointer-events: none;
       }
+      .launcher::after {
+        content: ""; position: absolute; top: -35%; bottom: -35%; left: -80%; width: 48%;
+        z-index: 0; pointer-events: none; opacity: 0;
+        background: linear-gradient(105deg,transparent,rgba(255,255,255,.35),transparent);
+        transform: skewX(-18deg); animation: cm-sheen 6.5s ease-in-out infinite;
+      }
+      .launcher .cloud { position: relative; z-index: 1; }
       .launcher:hover { border-color:rgba(255,255,255,.82); box-shadow:0 15px 38px rgba(38,49,112,.42),inset 0 1px 0 rgba(255,255,255,.88); }
-      .launcher.dragging { cursor: grabbing; transform:scale(1.04); }
+      .launcher.dragging { cursor: grabbing; transform:scale(1.04); animation:none; }
       .launcher:focus-visible, button:focus-visible, textarea:focus-visible {
         outline: 2px solid #80e4ff; outline-offset: 3px;
       }
@@ -71,31 +79,59 @@
           inset 0 1px 0 rgba(255,255,255,.34), inset 0 -1px 0 rgba(255,255,255,.07);
         backdrop-filter: blur(30px) saturate(175%); -webkit-backdrop-filter: blur(30px) saturate(175%);
         font: 13px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;
-        transform-origin: bottom right; animation: cm-in .18s ease-out;
+        transform-origin: bottom right;
+        animation: cm-panel-in .24s cubic-bezier(.2,.75,.25,1) both;
       }
+      .panel.is-entering { animation: cm-panel-in .24s cubic-bezier(.2,.75,.25,1) both; }
+      .panel.is-closing { animation: cm-panel-out .15s ease-in both; pointer-events:none; }
       .panel::before {
         content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
         background: radial-gradient(ellipse at 0% 0%,rgba(184,166,255,.19),transparent 48%),
           radial-gradient(ellipse at 100% 0%,rgba(91,213,245,.12),transparent 42%),
           linear-gradient(135deg,rgba(255,255,255,.10),transparent 34%,rgba(255,255,255,.025));
+        background-size: 140% 140%; animation: cm-glass-drift 10s ease-in-out infinite alternate;
       }
       .panel > * { position: relative; z-index: 1; }
       .panel::-webkit-scrollbar { width: 6px; }
       .panel::-webkit-scrollbar-thumb { border-radius: 8px; background:rgba(190,204,255,.22); }
       .panel[hidden] { display: none; }
-      @keyframes cm-in { from { opacity:0; transform:translateY(7px) scale(.98); } to { opacity:1; transform:none; } }
+      @keyframes cm-panel-in {
+        from { opacity:0; transform:translateY(10px) scale(.965); filter:blur(5px); }
+        to { opacity:1; transform:translateY(0) scale(1); filter:blur(0); }
+      }
+      @keyframes cm-panel-out {
+        from { opacity:1; transform:translateY(0) scale(1); filter:blur(0); }
+        to { opacity:0; transform:translateY(6px) scale(.98); filter:blur(3px); }
+      }
+      @keyframes cm-launcher-glow {
+        0%,100% { box-shadow:0 12px 34px rgba(38,49,112,.34),0 3px 12px rgba(72,194,235,.13),inset 0 1px 0 rgba(255,255,255,.78),inset 0 -1px 0 rgba(255,255,255,.12); }
+        50% { box-shadow:0 14px 38px rgba(78,73,165,.42),0 4px 17px rgba(72,194,235,.22),inset 0 1px 0 rgba(255,255,255,.86),inset 0 -1px 0 rgba(255,255,255,.12); }
+      }
+      @keyframes cm-sheen {
+        0%,65%,100% { left:-80%; opacity:0; }
+        72% { opacity:.8; }
+        88% { left:135%; opacity:0; }
+      }
+      @keyframes cm-glass-drift {
+        from { background-position:0% 0%; opacity:.82; }
+        to { background-position:100% 100%; opacity:1; }
+      }
       .header { display:flex; align-items:center; gap:10px; margin-bottom:14px; }
       .mark { width:37px; height:37px; flex:none; display:grid; place-items:center; border-radius:13px;
         border:1px solid rgba(255,255,255,.38);
         background:linear-gradient(135deg,rgba(181,148,255,.82),rgba(75,205,244,.66));
         color:#fff; font-weight:900; font-size:16px;
-        box-shadow:0 6px 20px rgba(130,106,255,.25),inset 0 1px 0 rgba(255,255,255,.58); }
+        box-shadow:0 6px 20px rgba(130,106,255,.25),inset 0 1px 0 rgba(255,255,255,.58);
+        animation:cm-mark-breathe 3.8s ease-in-out infinite; }
+      @keyframes cm-mark-breathe { 0%,100% { box-shadow:0 6px 20px rgba(130,106,255,.22),inset 0 1px 0 rgba(255,255,255,.58); } 50% { box-shadow:0 8px 25px rgba(130,106,255,.38),inset 0 1px 0 rgba(255,255,255,.72); } }
       .brand { flex:1; min-width:0; }
       .brand h2 { padding:0; margin:0; font-size:15px; font-weight:750; letter-spacing:-.25px; }
       .brand p { margin:2px 0 0; color:#9ba8ca; font-size:9px; letter-spacing:1.2px; }
       .close { width:30px; height:30px; border:1px solid rgba(205,215,255,.24); border-radius:10px;
         background:rgba(255,255,255,.10); color:#e3eaff; font-size:17px; cursor:pointer;
-        box-shadow:inset 0 1px 0 rgba(255,255,255,.16); backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); }
+        box-shadow:inset 0 1px 0 rgba(255,255,255,.16); backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px);
+        transition:transform .18s ease,background .18s ease,border-color .18s ease; }
+      .close:hover { transform:rotate(90deg); background:rgba(255,255,255,.17); border-color:rgba(255,255,255,.42); }
       .section-title { display:flex; align-items:center; justify-content:space-between; margin:0 1px 9px; }
       .section-title strong { font-size:13px; }
       .tag { padding:4px 7px; border:1px solid rgba(150,225,255,.28); border-radius:20px;
@@ -119,7 +155,9 @@
       .secondary { border:1px solid rgba(206,218,255,.20); color:#e5eaff;
         background:rgba(255,255,255,.085); box-shadow:inset 0 1px 0 rgba(255,255,255,.11);
         backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); }
-      .btn { transition:transform .15s ease,border-color .15s ease,filter .15s ease; }
+      .btn { transition:transform .18s ease,border-color .18s ease,filter .18s ease,box-shadow .18s ease; }
+      .btn:not(:disabled):hover { transform:translateY(-2px); filter:brightness(1.08); }
+      .primary:not(:disabled):hover { box-shadow:0 10px 25px rgba(117,92,233,.34),inset 0 1px 0 rgba(255,255,255,.38); }
       .btn:not(:disabled):active { transform:translateY(1px) scale(.985); filter:brightness(1.12); }
       .secondary:hover { border-color:rgba(215,227,255,.42); background:rgba(255,255,255,.12); }
       .btn:disabled { opacity:.55; cursor:wait; }
@@ -129,7 +167,9 @@
       .status { min-height:15px; margin-top:9px; color:#b6c3e5; font-size:10px; }
       .status.error { color:#ff9aaa; }
       .status.ok { color:#79e6bd; }
-      @media (prefers-reduced-motion: reduce) { .panel { animation:none; } }
+      @media (prefers-reduced-motion: reduce) {
+        *,*::before,*::after { animation:none !important; transition:none !important; scroll-behavior:auto !important; }
+      }
     </style>
     <button class="launcher" id="launcher" type="button" title="Mở Cloud Manager" aria-label="Mở Cloud Manager" aria-expanded="false">
       <span class="cloud">CM</span>
@@ -168,12 +208,38 @@
     status.className = `status${type ? ` ${type}` : ''}`;
   }
 
+  let panelCloseTimer = 0;
+
   function togglePanel(force) {
-    const shouldOpen = typeof force === 'boolean' ? force : panel.hidden;
-    panel.hidden = !shouldOpen;
+    const isOpen = !panel.hidden && !panel.classList.contains('is-closing');
+    const shouldOpen = typeof force === 'boolean' ? force : !isOpen;
+    clearTimeout(panelCloseTimer);
+
     launcher.setAttribute('aria-expanded', String(shouldOpen));
     launcher.setAttribute('aria-label', shouldOpen ? 'Đóng Cloud Manager' : 'Mở Cloud Manager');
-    if (shouldOpen) setTimeout(() => loader.focus(), 30);
+
+    if (shouldOpen) {
+      panel.hidden = false;
+      panel.classList.remove('is-closing');
+      if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        // Restart the entrance animation when the panel is opened again.
+        panel.classList.remove('is-entering');
+        void panel.offsetWidth;
+        panel.classList.add('is-entering');
+      }
+      setTimeout(() => loader.focus(), 30);
+    } else if (!panel.hidden) {
+      panel.classList.remove('is-entering');
+      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        panel.hidden = true;
+      } else {
+        panel.classList.add('is-closing');
+        panelCloseTimer = setTimeout(() => {
+          panel.hidden = true;
+          panel.classList.remove('is-closing');
+        }, 155);
+      }
+    }
   }
 
   // Drag the floating launcher with mouse or touch. The panel follows its icon.
