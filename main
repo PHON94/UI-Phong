@@ -11341,7 +11341,21 @@ do
                 env.PhongAimUntil = tick() + 0.6
                 SkillApi.TapKey("Z")
                 DH.visited[target] = true
-                hum.Health = 0 -- reset NGAY sau khi bấm Z, không chờ thêm khung hình nào
+                -- Reset ngay khi game GHI NHẬN chiêu: khung hồi chiêu của Z chuyển sang "đang hồi" (thường 1-2 khung hình).
+                -- Tối đa 0.4s. Reset trước khi game nhận phím thì Z không bắn ra, nên đó là lý do không gây damage.
+                local zFrame = SkillApi.SkillFrameOf(tool)
+                local zKey   = zFrame and zFrame:FindFirstChild("Z")
+                local t0, registered = tick(), false
+                while tick() - t0 < 0.4 do
+                    if not (zKey and SkillApi.IsReady(zKey)) then registered = true break end
+                    task.wait()
+                end
+                if not registered then
+                    PhongGU.A_NotifyOnce("dhNoReg", "Dragon Heart: Z did not register (cooldown never started), not resetting. Target: " .. target.Name, 6)
+                    return
+                end
+                PhongGU.A_NotifyOnce("dhOk", "Dragon Heart: Z registered on " .. target.Name .. ", resetting", 6)
+                hum.Health = 0
 
                 -- chờ nhân vật mới hồi sinh (tối đa 15s) rồi mới lặp lại
                 local untilT = tick() + 15
