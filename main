@@ -59,13 +59,6 @@ local Window = Library:CreateWindow({
     AuroraAnimation   = true,
     GlassIntensity    = 0.8,
     GlassTransparency = 0.12,
-  OpeningAnimation  = true,
-
-    -- Tab loading
-    TabStaggeredLoading = true,
-    TabBatchSizes       = {2, 1, 2, 2, 2, 2},
-    TabBatchDelay       = 10,
-    TabRevealStagger    = 10,
 })
 
 -- =====================================================
@@ -2013,6 +2006,18 @@ do
     SkillApi.IsReady      = IsSkillReady
     SkillApi.AimAt        = AimAt
     SkillApi.EnsureAimHook = EnsureAimHook
+    SkillApi.SkillFrameOf  = SkillFrameOf
+    -- Bấm nhanh một phím (giữ 0.05s), chạy nền, không qua skillBusy của vòng farm.
+    -- Dùng cho Teleport Gravity: phải bấm F NGAY sau khi gán CFrame.
+    SkillApi.TapKey = function(key)
+        local code = Enum.KeyCode[key]
+        if not code then return end
+        task.spawn(function()
+            pcall(function() VIM:SendKeyEvent(true, code, false, game) end)
+            task.wait(0.05)
+            pcall(function() VIM:SendKeyEvent(false, code, false, game) end)
+        end)
+    end
 end
 
 -- =====================================================
@@ -2941,6 +2946,24 @@ local function BnnToTarget(P, precise, instant)
         return
     end
 
+    -- Teleport Gravity: chỉ khi đang CẦM trái Gravity và chiêu F sẵn sàng. Thay vì bay từng bước tới đích xa,
+    -- gán thẳng CFrame cho nhân vật rồi NGAY LẬP TỨC bấm F của trái Gravity. Không đủ điều kiện thì bay như bình thường.
+    if SF and SF.teleportGravity then
+        local tool = char:FindFirstChild("Gravity-Gravity")
+        if tool and tool:IsA("Tool") and SkillApi.SkillFrameOf and tick() - (SF.gravLast or 0) > 0.25 then
+            local frame = SkillApi.SkillFrameOf(tool)
+            local fKey  = frame and frame:FindFirstChild("F")
+            if fKey and SkillApi.IsReady(fKey) then
+                SF.gravLast = tick()
+                CancelFlightOnly()
+                MarkTeleporting()
+                hrp.CFrame = P
+                SkillApi.TapKey("F")
+                return
+            end
+        end
+    end
+
     -- dưới mặt nước nông thì nâng lên 20
     if hrp.Position.Y < -60 and hrp.Position.Y > -100 then
         hrp.CFrame = hrp.CFrame * CFrame.new(0, 20, 0)
@@ -3435,6 +3458,12 @@ do
     SFSection:CreateToggle({
         Name = "Use Portal Teleport", Default = false,
         Callback = function(on) SF.usePortal = on == true end,
+    })
+
+    -- Teleport Gravity: đang cầm trái Gravity thì di chuyển bằng cách gán CFrame rồi bấm F ngay (xem BnnToTarget)
+    SFSection:CreateToggle({
+        Name = "Teleport Gravity", Default = false,
+        Callback = function(on) SF.teleportGravity = on == true end,
     })
 
     SFSection:CreateSlider({
@@ -6798,66 +6827,6 @@ do
         end,
     })
 
-    -- ---------- Walk On Water (banana 20855-20893) ----------
-    -- Tấm ván tàng hình dưới chân ở độ cao -5, chỉ rắn khi nhân vật cao độ Y trong khoảng -120 đến 0 và không đang ngồi
-    -- (ngồi thuyền thì tắt va chạm). Banana mặc định bật. Khác bản gốc: ván rộng 2048 studs bám theo người chơi
-    -- thay vì kích thước vô hạn, và vòng lặp đọc cờ của công tắc này thay vì bảng Settings.
-    do
-        local WW = { on = false, thread = false, platform = nil }
-
-        local function StopPlatform()
-            if WW.platform then pcall(function() WW.platform:Destroy() end) WW.platform = nil end
-        end
-
-        local function StartWalkOnWater()
-            if WW.thread then return end
-            WW.thread = true
-            task.spawn(function()
-                while WW.on and not Window.Destroyed do
-                    pcall(function()
-                        local char = lp.Character
-                        local hrp = char and char:FindFirstChild("HumanoidRootPart")
-                        local hum = char and char:FindFirstChildOfClass("Humanoid")
-                        if not hrp or not hum then return end
-                        if not WW.platform or not WW.platform.Parent then
-                            local old = workspace:FindFirstChild("WaterWalk")
-                            if old then old:Destroy() end
-                            local part = Instance.new("Part")
-                            part.Name = "WaterWalk"
-                            part.Size = Vector3.new(2048, 1, 2048)
-                            part.Transparency = 1
-                            part.Anchored = true
-                            part.CanCollide = false
-                            part.Parent = workspace
-                            WW.platform = part
-                        end
-                        local y = hrp.Position.Y
-                        if hum.Sit or y > 0 or y < -120 then
-                            WW.platform.CanCollide = false
-                            return
-                        end
-                        WW.platform.CanCollide = true
-                        WW.platform.Position = Vector3.new(hrp.Position.X, -5, hrp.Position.Z)
-                    end)
-                    task.wait()
-                end
-                WW.thread = false
-                if not WW.on then StopPlatform() end
-            end)
-        end
-
-        PlayerSection:CreateToggle({
-            Name     = "Walk On Water",
-            Default  = true,
-            Callback = function(enabled)
-                WW.on = enabled == true
-                if WW.on then StartWalkOnWater() else StopPlatform() end
-            end,
-        })
-        -- Default = true không gọi callback lúc tạo, nên bật vòng lặp ngay như banana
-        WW.on = true
-        StartWalkOnWater()
-    end
 
     -- ---------- Teleport (4704-4727 + vòng 2549-2590 của khối toTarget) ----------
     local function LoadedNpc(name)
@@ -10964,6 +10933,425 @@ do
         Callback = function(v) K.azure = math.floor(tonumber(v) or 10) end,
     })
     KitsuneSection:CreateToggle({ Name = "Auto Trade Azure Ember", Default = false, Callback = Flag("kitsuneTrade") })
+end
+
+-- =====================================================
+-- TAB: PVP — port nguyên trang "PVP" của banana (DevxBananaCat line 20707-20893)
+--   Section PVP     : Select Player PVP, Select Method Aimbot, Refresh Player, Teleport Player, Auto Aimbot, Auto Aimbot Gun
+--   Section MISC PVP: Input WalkSpeed, Input JumpPower, Change JumpPower, Change WalkSpeed, Walk On Water
+-- Khác banana (có chủ ý):
+--   * Auto Aimbot đặt getgenv().AimPos (hook aim của SkillApi), không dùng G.Hit/G.Target vì hub không có hai biến đó.
+--   * Auto Aimbot Gun ghi đè CombatUtil.GetTargetPosition một lần mỗi phiên, đọc cờ từ getgenv().PhongPVP.
+--   * Walk On Water chuyển từ tab Local Player sang đây (banana để nó trong trang này), không tạo trùng.
+--   * Hai công tắc Change WalkSpeed / JumpPower gộp vào một vòng lặp riêng (banana gắn vào vòng lặp chung ở trang Setting).
+-- =====================================================
+PvpTab = Window:CreateTab("PVP") -- biến global: hub sát giới hạn 200 biến local, đứng ngay trên tab ESP
+do
+    local PV = { player = nil, method = nil, aimGun = false, walkSpeed = 200, jumpPower = 200,
+                 changeWS = false, changeJP = false, gunHooked = false }
+    getgenv().PhongPVP = PV
+    local CoreGui = game:GetService("CoreGui")
+    local Teams   = game:GetService("Teams")
+
+    local function Say(text) Window:Notify({ Title = "PhongdzHub", Content = text, Duration = 4 }) end
+
+    -- DetectNamePlayer của banana
+    local function PlayerNames()
+        local list = {}
+        for _, pl in ipairs(Players:GetPlayers()) do
+            if pl ~= lp then table.insert(list, pl.Name) end
+        end
+        table.sort(list)
+        return list
+    end
+
+    -- ClosestPartaimbot của banana: nhân vật gần nhất trong workspace.Characters, bỏ chính mình.
+    -- Mình ở phe Marines thì chỉ nhắm người không thuộc Marines; phe khác thì nhắm tất cả.
+    local function ClosestPlayerChar()
+        local chars = workspace:FindFirstChild("Characters")
+        local myHrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+        if not chars or not myHrp then return nil end
+        local marines = Teams:FindFirstChild("Marines")
+        local best, bestDist = nil, math.huge
+        for _, c in ipairs(chars:GetChildren()) do
+            if c:IsA("Model") and c.Name ~= lp.Name then
+                local hrp = c:FindFirstChild("HumanoidRootPart")
+                local hum = c:FindFirstChildOfClass("Humanoid")
+                local pl  = Players:FindFirstChild(c.Name)
+                local okTeam = lp.Team ~= marines or (pl ~= nil and pl.Team ~= marines)
+                if hrp and hum and hum.Health > 0 and okTeam then
+                    local d = (myHrp.Position - hrp.Position).Magnitude
+                    if d < bestDist then best, bestDist = c, d end
+                end
+            end
+        end
+        return best
+    end
+
+    -- Mục tiêu theo "Select Method Aimbot": "Select Player" → người đã chọn, còn lại → người gần nhất
+    PV.Target = function()
+        if PV.method == "Select Player" then
+            local chars = workspace:FindFirstChild("Characters")
+            return chars and PV.player and chars:FindFirstChild(PV.player) or nil
+        end
+        return ClosestPlayerChar()
+    end
+
+    -- ---------- Tìm / dựng lại hộp chọn (cùng cách với Select Friend ở Sea Event) ----------
+    local function FindBoxHolder(title)
+        local roots = {}
+        pcall(function() if gethui then table.insert(roots, gethui()) end end)
+        table.insert(roots, CoreGui)
+        table.insert(roots, lp:FindFirstChildOfClass("PlayerGui"))
+        for _, root in ipairs(roots) do
+            for _, d in ipairs(root:GetDescendants()) do
+                if d.Name == "SelectionBox" and d:IsA("Frame") then
+                    local header = d:FindFirstChild("SelectionHeader")
+                    if header then
+                        for _, t in ipairs(header:GetDescendants()) do
+                            if t:IsA("TextLabel") and string.find(t.Text, title, 1, true) then return d end
+                        end
+                    end
+                end
+            end
+        end
+        return nil
+    end
+
+    local function AddButton(section, name, callback)
+        local function run()
+            local ok, err = pcall(callback)
+            if not ok then Say(name .. ": error " .. tostring(err)) end
+        end
+        local made = false
+        if type(section.CreateActionButton) == "function" then
+            made = pcall(function()
+                section:CreateActionButton({
+                    Name = name, Callback = run,
+                    Height = 30, ButtonWidth = 72, ButtonHeight = 22, TextSize = 11,
+                })
+            end)
+        end
+        if not made then section:CreateButton({ Name = name, Callback = run }) end
+    end
+
+    local function Flag(key, onStart)
+        return function(on)
+            PhongGU.Loop(key, on == true, 0, onStart)
+        end
+    end
+
+    -- ---------- Section PVP ----------
+    local PvpSection = PvpTab:CreateSection("PVP")
+
+    local function BuildPlayerBox()
+        return PvpSection:CreateSelectionBox({
+            Name = "Select Player PVP", Options = PlayerNames(), Placeholder = "Select Player PVP", Height = 130,
+            Callback = function(o) PV.player = o end,
+        })
+    end
+    BuildPlayerBox()
+
+    PvpSection:CreateSelectionBox({
+        Name = "Select Method Aimbot", Options = { "Select Player", "Target nearest Player" },
+        Placeholder = "Select Method Aimbot", Height = 70,
+        Callback = function(o) PV.method = o end,
+    })
+
+    AddButton(PvpSection, "Refresh Player", function()
+        local old = FindBoxHolder("Select Player PVP")
+        if not old then
+            Say("Select Player PVP box not found to refresh. Current players: " .. #PlayerNames())
+            return
+        end
+        local order = old.LayoutOrder
+        old.Name = "SelectionBoxOld"
+        BuildPlayerBox()
+        local new = FindBoxHolder("Select Player PVP")
+        if new then new.LayoutOrder = order end
+        old:Destroy()
+    end)
+
+    -- Teleport Player: mỗi nhịp bay tới HumanoidRootPart của người đã chọn (toTarget của banana)
+    PvpSection:CreateToggle({
+        Name = "Teleport Player", Default = false,
+        Callback = function(on)
+            PhongGU.Loop("pvpTeleport", on == true, 0, function()
+                local target = PV.player and Players:FindFirstChild(PV.player)
+                local hrp = target and target.Character and target.Character:FindFirstChild("HumanoidRootPart")
+                if not hrp then
+                    PhongGU.A_NotifyOnce("pvpNoTarget", "Teleport Player: select a player in Select Player PVP first", 8)
+                    return
+                end
+                BnnToTarget(hrp.CFrame)
+            end)
+            if not on then pcall(CancelFlight) end
+        end,
+    })
+
+    -- Auto Aimbot: đặt điểm ngắm skill trái vào mục tiêu, kèm hướng đoán theo vận tốc (Velocity / 0.5 như banana)
+    PvpSection:CreateToggle({
+        Name = "Auto Aimbot", Default = false,
+        Callback = function(on)
+            if on then pcall(SkillApi.EnsureAimHook) end
+            PhongGU.Loop("pvpAimbot", on == true, 0, function()
+                local m = PV.Target()
+                local hrp = m and m:FindFirstChild("HumanoidRootPart")
+                if not hrp then return end
+                local env = getgenv()
+                local look = hrp.Position + hrp.AssemblyLinearVelocity / 0.5
+                if (look - hrp.Position).Magnitude > 0.01 then
+                    env.AimPos = CFrame.new(hrp.Position, look)
+                else
+                    env.AimPos = CFrame.new(hrp.Position)
+                end
+                env.PhongAimUntil = tick() + 0.5 -- hook aim của SkillApi chỉ có hiệu lực 0.5s sau lần đặt gần nhất
+            end)
+        end,
+    })
+
+    -- Auto Aimbot Gun: ghi đè CombatUtil.GetTargetPosition (banana), cài một lần mỗi phiên.
+    -- Hook đọc getgenv().PhongPVP mỗi lần gọi nên vẫn đúng khi hub chạy lại sau khi hop server.
+    pcall(function()
+        if getgenv().__PHONG_GunAimHooked then PV.gunHooked = true return end
+        local CombatUtil = require(ReplicatedStorage:WaitForChild("Modules", 5):WaitForChild("CombatUtil", 5))
+        local old = CombatUtil.GetTargetPosition
+        CombatUtil.GetTargetPosition = function(a, b, c, d, e)
+            local P = getgenv().PhongPVP
+            if P and P.aimGun then
+                local ok, pos = pcall(function()
+                    local m = P.Target()
+                    local hrp = m and m:FindFirstChild("HumanoidRootPart")
+                    return hrp and hrp.Position or nil
+                end)
+                if ok and pos then return pos end
+            end
+            return old(a, b, c, d, e)
+        end
+        getgenv().__PHONG_GunAimHooked = true
+        PV.gunHooked = true
+    end)
+    PvpSection:CreateToggle({
+        Name = "Auto Aimbot Gun", Default = false,
+        Callback = function(on)
+            PV.aimGun = on == true
+            if on and not PV.gunHooked then
+                Say("Auto Aimbot Gun: could not hook CombatUtil.GetTargetPosition (Modules.CombatUtil)")
+            end
+        end,
+    })
+
+    -- ---------- Section MISC PVP ----------
+    local MiscPvpSection = PvpTab:CreateSection("MISC PVP")
+
+    MiscPvpSection:CreateSlider({
+        Name = "Input WalkSpeed", Min = 0, Max = 500, Default = 200,
+        Callback = function(v) PV.walkSpeed = tonumber(v) or 200 end,
+    })
+    MiscPvpSection:CreateSlider({
+        Name = "Input JumpPower", Min = 0, Max = 500, Default = 200,
+        Callback = function(v) PV.jumpPower = tonumber(v) or 200 end,
+    })
+
+    -- Banana áp WalkSpeed/JumpPower trong vòng lặp chung mỗi nhịp; ở đây một vòng riêng chạy khi một trong hai công tắc bật.
+    -- Tắt công tắc thì chỉ ngừng ghi đè, không trả lại giá trị cũ (như banana).
+    local function SyncMiscLoop()
+        PhongGU.Loop("pvpMisc", PV.changeWS or PV.changeJP, 0, function()
+            local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
+            if not hum then return end
+            if PV.changeWS then hum.WalkSpeed = PV.walkSpeed end
+            if PV.changeJP then hum.JumpPower = PV.jumpPower end
+        end)
+    end
+    MiscPvpSection:CreateToggle({
+        Name = "Change JumpPower", Default = false,
+        Callback = function(on) PV.changeJP = on == true SyncMiscLoop() end,
+    })
+    MiscPvpSection:CreateToggle({
+        Name = "Change WalkSpeed", Default = false,
+        Callback = function(on) PV.changeWS = on == true SyncMiscLoop() end,
+    })
+
+        -- ---------- Walk On Water (banana 20855-20893, nằm trong MISC PVP) ----------
+        -- Tấm ván tàng hình dưới chân ở độ cao -5, chỉ rắn khi nhân vật cao độ Y trong khoảng -120 đến 0 và không đang ngồi
+        -- (ngồi thuyền thì tắt va chạm). Banana mặc định bật. Khác bản gốc: ván rộng 2048 studs bám theo người chơi
+        -- thay vì kích thước vô hạn, và vòng lặp đọc cờ của công tắc này thay vì bảng Settings.
+        do
+            local WW = { on = false, thread = false, platform = nil }
+
+            local function StopPlatform()
+                if WW.platform then pcall(function() WW.platform:Destroy() end) WW.platform = nil end
+            end
+
+            local function StartWalkOnWater()
+                if WW.thread then return end
+                WW.thread = true
+                task.spawn(function()
+                    while WW.on and not Window.Destroyed do
+                        pcall(function()
+                            local char = lp.Character
+                            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                            local hum = char and char:FindFirstChildOfClass("Humanoid")
+                            if not hrp or not hum then return end
+                            if not WW.platform or not WW.platform.Parent then
+                                local old = workspace:FindFirstChild("WaterWalk")
+                                if old then old:Destroy() end
+                                local part = Instance.new("Part")
+                                part.Name = "WaterWalk"
+                                part.Size = Vector3.new(2048, 1, 2048)
+                                part.Transparency = 1
+                                part.Anchored = true
+                                part.CanCollide = false
+                                part.Parent = workspace
+                                WW.platform = part
+                            end
+                            local y = hrp.Position.Y
+                            if hum.Sit or y > 0 or y < -120 then
+                                WW.platform.CanCollide = false
+                                return
+                            end
+                            WW.platform.CanCollide = true
+                            WW.platform.Position = Vector3.new(hrp.Position.X, -5, hrp.Position.Z)
+                        end)
+                        task.wait()
+                    end
+                    WW.thread = false
+                    if not WW.on then StopPlatform() end
+                end)
+            end
+
+            MiscPvpSection:CreateToggle({
+                Name     = "Walk On Water",
+                Default  = true,
+                Callback = function(enabled)
+                    WW.on = enabled == true
+                    if WW.on then StartWalkOnWater() else StopPlatform() end
+                end,
+            })
+            -- Default = true không gọi callback lúc tạo, nên bật vòng lặp ngay như banana
+            WW.on = true
+            StartWalkOnWater()
+        end
+
+    -- ---------- Section Dragon Heart: damage từ xa bằng chiêu Z của kiếm Dragon Heart ----------
+    -- Logic do chủ hub cung cấp (không có trong banana/vxeze): không gọi remote nào. Cầm kiếm Dragon Heart, nhắm chiêu Z vào
+    -- mục tiêu có bộ khung R15 trong cả server (có UpperTorso: quái trong workspace.Enemies và người chơi khác trong workspace.Characters),
+    -- bấm Z rồi RESET NHÂN VẬT NGAY (chết hồi sinh), chờ hồi sinh xong thì lặp lại.
+    -- Điểm ngắm đặt qua getgenv().AimPos (hook aim của SkillApi, hiệu lực 0.5s).
+    -- Tên tool Dragon Heart tao đoán: chứa "dragonheart" khi bỏ khoảng trắng và gạch (Dragonheart / Dragon Heart / Dragon-Heart).
+    local DragonSection = PvpTab:CreateSection("Dragon Heart")
+
+    local function FindDragonHeart()
+        local function match(tool)
+            return tool:IsA("Tool") and string.lower(tool.Name):gsub("[%s%-_]", ""):find("dragonheart", 1, true) ~= nil
+        end
+        local char, bp = lp.Character, lp:FindFirstChildOfClass("Backpack")
+        for _, holder in ipairs({ char, bp }) do
+            if holder then
+                for _, t in ipairs(holder:GetChildren()) do
+                    if match(t) then return t end
+                end
+            end
+        end
+        return nil
+    end
+
+    -- Mục tiêu khung R15 trong CẢ SERVER, không giới hạn khoảng cách: model có UpperTorso + HumanoidRootPart + Humanoid còn sống,
+    -- bỏ chính mình. Quay vòng qua từng mục tiêu (mỗi lần reset đánh mục tiêu kế tiếp), hết một vòng thì bắt đầu lại.
+    -- Hai công tắc chọn nhóm: quái (workspace.Enemies) và người chơi (workspace.Characters).
+    local DH = { mobs = true, players = true, visited = {} }
+
+    local function NextR15Target()
+        local list = {}
+        for _, spec in ipairs({ { "Enemies", DH.mobs }, { "Characters", DH.players } }) do
+            local folder = spec[2] and workspace:FindFirstChild(spec[1])
+            if folder then
+                for _, m in ipairs(folder:GetChildren()) do
+                    if m:IsA("Model") and m ~= lp.Character and m.Name ~= lp.Name and m:FindFirstChild("UpperTorso") then
+                        local hrp = m:FindFirstChild("HumanoidRootPart")
+                        local hum = m:FindFirstChildOfClass("Humanoid")
+                        if hrp and hum and hum.Health > 0 then table.insert(list, m) end
+                    end
+                end
+            end
+        end
+        if #list == 0 then return nil end
+        table.sort(list, function(a, b) return a.Name < b.Name end)
+        for _, m in ipairs(list) do
+            if not DH.visited[m] then return m end
+        end
+        DH.visited = {} -- đã đánh hết một vòng → làm lại từ đầu
+        return list[1]
+    end
+
+    DragonSection:CreateToggle({
+        Name = "Dragon Heart Target Mobs", Default = true,
+        Callback = function(on) DH.mobs = on == true end,
+    })
+    DragonSection:CreateToggle({
+        Name = "Dragon Heart Target Players", Default = true,
+        Callback = function(on) DH.players = on == true end,
+    })
+
+    DragonSection:CreateToggle({
+        Name = "Dragon Heart Remote Damage", Default = false,
+        Callback = function(on)
+            if on then pcall(SkillApi.EnsureAimHook) end
+            PhongGU.Loop("pvpDragonHeart", on == true, 0.2, function()
+                local char = lp.Character
+                local hum  = char and char:FindFirstChildOfClass("Humanoid")
+                if not hum or hum.Health <= 0 or not char:FindFirstChild("HumanoidRootPart") then return end
+
+                local tool = FindDragonHeart()
+                if not tool then
+                    PhongGU.A_NotifyOnce("dhNoSword", "Dragon Heart: sword not found in inventory", 10)
+                    task.wait(1)
+                    return
+                end
+                if tool.Parent ~= char then
+                    pcall(function() hum:EquipTool(tool) end)
+                    task.wait(0.3)
+                    if tool.Parent ~= char then return end
+                end
+
+                -- chờ chiêu Z sẵn sàng (khung hồi chiêu chỉ có sau khi cầm kiếm); quá 3s thì bỏ lượt, không reset
+                local ready = false
+                for _ = 1, 15 do
+                    local frame = SkillApi.SkillFrameOf(tool)
+                    local zKey  = frame and frame:FindFirstChild("Z")
+                    if zKey and SkillApi.IsReady(zKey) then ready = true break end
+                    task.wait(0.2)
+                end
+                if not ready then
+                    PhongGU.A_NotifyOnce("dhZwait", "Dragon Heart: Z is not ready, retrying", 10)
+                    return
+                end
+
+                local target = NextR15Target()
+                local tHrp = target and target:FindFirstChild("HumanoidRootPart")
+                if not tHrp then
+                    PhongGU.A_NotifyOnce("dhNoTarget", "Dragon Heart: no R15 target in the server (check Target Mobs / Target Players)", 10)
+                    task.wait(1)
+                    return
+                end
+
+                -- nhắm Z vào mục tiêu, bấm Z rồi reset nhân vật ngay lập tức (không độ trễ)
+                local env = getgenv()
+                env.AimPos = tHrp.CFrame
+                env.PhongAimUntil = tick() + 0.6
+                SkillApi.TapKey("Z")
+                DH.visited[target] = true
+                hum.Health = 0 -- reset NGAY sau khi bấm Z, không chờ thêm khung hình nào
+
+                -- chờ nhân vật mới hồi sinh (tối đa 15s) rồi mới lặp lại
+                local untilT = tick() + 15
+                repeat task.wait(0.2) until Window.Destroyed or tick() > untilT
+                    or (lp.Character and lp.Character ~= char and lp.Character:FindFirstChild("HumanoidRootPart")
+                        and (lp.Character:FindFirstChildOfClass("Humanoid") or {Health = 0}).Health > 0)
+                task.wait(0.5)
+            end)
+        end,
+    })
 end
 
 -- =====================================================
